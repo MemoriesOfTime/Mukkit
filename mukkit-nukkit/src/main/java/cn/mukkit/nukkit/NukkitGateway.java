@@ -1283,14 +1283,17 @@ final class NukkitGateway implements Gateway, Listener {
             }
         }
         for (Player player : reachable) {
-            player.dataPacket(packet);
+            //A particle id is protocol-relative and a named effect names a dimension; both belong
+            //to the recipient, not to the op. Non-particle packets come back unchanged.
+            player.dataPacket(ParticleRouting.forPlayer(packet, player));
         }
         packets++;
         recipients += reachable.size();
 
-        String hint = String.valueOf(fields.getOrDefault("message",
-                fields.getOrDefault("text",
-                        fields.getOrDefault("title", fields.getOrDefault("objectiveName", "")))));
+        String hint = String.valueOf(fields.getOrDefault("particle",
+                fields.getOrDefault("message",
+                        fields.getOrDefault("text",
+                                fields.getOrDefault("title", fields.getOrDefault("objectiveName", ""))))));
         if (samples.size() < SAMPLE_LIMIT) {
             samples.add(className + " -> " + target + " (" + reachable.size() + ") " + trim(hint));
         }

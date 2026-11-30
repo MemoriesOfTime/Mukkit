@@ -66,7 +66,7 @@ mcpy --local --project /tmp/mukkit-smoke --non-interactive stop --session <sid> 
 | 3 | `/money` | EconomyAPI 回余额；控制台没有 `unknown command` | `commands=host`、`command` op |
 | 4 | `/form-open` | 弹窗出现，标题与两个按钮文字正常，不糊 | `ModalFormRequestPacket` |
 | 5 | 在第 4 条里点按钮 | 聊天框回报所选下标（回答链路通） | `form.response`、`FormLedger` |
-| 6 | `/m4packets` | 标题、副标题、Toast、侧边栏、音效、表单六样都出现且不互相覆盖 | 白名单 9 种、`packet.unsupported` |
+| 6 | `/m4packets` | 标题、副标题、Toast、侧边栏、音效、表单六样都出现且不互相覆盖 | 白名单 11 种、`packet.unsupported` |
 | 7 | `/inv-set` | 手上出现改名钻石剑，名字带颜色码；重进仍在 | `player.inventory` op、NBT |
 | 8 | `/m5write`，再 `/bp-protect` 后挖方块 | 客户端看得到方块变化；保护区内挖不动、区外正常 | `block` op、`event.result` |
 | 9 | `/e-item`、`/e-name` | 面前出现掉落物；改名后客户端名牌跟着变 | `entity.sync` |
@@ -130,6 +130,9 @@ T5 的重点是**绑定**：如果日志里出现的是 `opened (... slots)` 而
 | S3 | `/m5diff 0`，再看 `/difficulty` 和另一个世界的玩家 | 服务端难度变 peaceful；**所有**世界在 PM 侧都变成 0（Nukkit 只有一个难度） | `world.state.difficulty`、`packet.unsupported` 里有没有 `SetDifficultyPacket` |
 | S4 | `/st-name §6Ranked`、`/st-score coins 42`、`/st-scale 0.5`、`/st-invis on` | 头顶名字变金色；名字下面多一行；自己变矮；自己从别人屏幕消失（换个号看） | `player.state` 的四个字段、`SetEntityDataPacket` 有没有被丢掉 |
 | S5 | 对一只怪 `/e-name Boss`、`/e-scale 2`、`/e-invis on` | 怪的名字、体型、隐身都变；走远再回来仍然对 | `entity.sync` 的 extras、`entity.state` 的 `scale`/`invisible` |
+| S6 | 两个号站同一世界的不同位置，一个人跑 `/m5particle 0 65 0 flame`，再 `smoke`、`heart` | **两个人**都看到；位置与坐标一致；换成**网易客户端**再来一次，仍是同一种粒子（不是隔壁那个） | `LevelEventPacket` 的 `particle` 名、`BridgeWorld` 的"同世界即观众"、`Particle::getMultiversionId()` 的按版本重映射 |
+| S7 | `/m5particleone 0 65 0 heart`，把第一个在线玩家换掉再来一次 | 只有被点名的那个人看得到；换人之后只有新那个人看得到 | `NetworkBroadcastUtils` 那条路（会话 broadcaster）与显式收件人求交 |
+| S8 | 依次 `/m5sound 0 65 0 orb`、`pop`、`note`、`burp`、`break` | 五声都能听到且**各不相同**：`orb` 经验球、`pop` 物品弹出（音高 0.5，比默认低）、`note` 是**低音鼓**而不是钢琴（乐器放在 `extraData` 高字节，丢了乐器就会变成钢琴）、`burp`、`break` 物品碎裂。换**网易客户端**再来一次，`note` 仍是低音鼓 —— 若变成别的音色，说明名字反查表在旧协议上走错了分支 | `LevelEventPacket` 的 `event` 号（1051 / 1030 + `data`）、`LevelSoundEventPacket` 的 `sound` 名与 `extraData`、Nukkit `getSoundName()` 反查表与它自己的按协议编码 |
 
 ## 判据
 

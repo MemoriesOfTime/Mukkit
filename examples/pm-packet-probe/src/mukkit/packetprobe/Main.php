@@ -6,7 +6,10 @@ namespace mukkit\packetprobe;
 
 use pocketmine\command\Command;
 use pocketmine\command\CommandSender;
+use pocketmine\math\Vector3;
 use pocketmine\network\mcpe\protocol\ClientboundCloseFormPacket;
+use pocketmine\network\mcpe\protocol\LevelEventPacket;
+use pocketmine\network\mcpe\protocol\LevelSoundEventPacket;
 use pocketmine\network\mcpe\protocol\ModalFormRequestPacket;
 use pocketmine\network\mcpe\protocol\PlaySoundPacket;
 use pocketmine\network\mcpe\protocol\RemoveObjectivePacket;
@@ -14,7 +17,12 @@ use pocketmine\network\mcpe\protocol\SetDisplayObjectivePacket;
 use pocketmine\network\mcpe\protocol\SetScorePacket;
 use pocketmine\network\mcpe\protocol\SetTimePacket;
 use pocketmine\network\mcpe\protocol\SetTitlePacket;
+use pocketmine\network\mcpe\protocol\SpawnParticleEffectPacket;
 use pocketmine\network\mcpe\protocol\ToastRequestPacket;
+use pocketmine\network\mcpe\protocol\types\DimensionIds;
+use pocketmine\network\mcpe\protocol\types\LevelEvent;
+use pocketmine\network\mcpe\protocol\types\LevelSoundEvent;
+use pocketmine\network\mcpe\protocol\types\ParticleIds;
 use pocketmine\network\mcpe\protocol\types\ScorePacketEntry;
 use pocketmine\permission\DefaultPermissions;
 use pocketmine\player\Player;
@@ -109,6 +117,63 @@ final class Main extends PluginBase
 
                 $this->sendBoard($player);
                 $session->sendDataPacket(RemoveObjectivePacket::create('mukkit_obj'));
+
+                // Particles, both wire shapes. The built-in one is a level event with the particle
+                // bit set and one int of extra data; dust is the case that proves the int travels
+                // (it is the colour). Fractional, negative coordinates on purpose.
+                $session->sendDataPacket(LevelEventPacket::standardParticle(
+                    ParticleIds::FLAME,
+                    0,
+                    new Vector3(1.5, 64.25, -2.5)
+                ));
+                $session->sendDataPacket(LevelEventPacket::standardParticle(
+                    ParticleIds::DUST,
+                    0xFF00FF,
+                    new Vector3(1.5, 64.25, -2.5)
+                ));
+
+                // The named shape: the client looks the string up itself, so the probe sends a name
+                // a plugin would actually use rather than a name the bridge could special-case.
+                $session->sendDataPacket(SpawnParticleEffectPacket::create(
+                    DimensionIds::OVERWORLD,
+                    -1,
+                    new Vector3(2.5, 65.0, -1.5),
+                    'minecraft:villager_happy',
+                    null
+                ));
+
+                // Same packet class, but the other family it carries: a sound event. Its id is a
+                // protocol constant, so it travels as a number - the opposite rule to a particle
+                // id - and the data int is the click pitch.
+                $session->sendDataPacket(LevelEventPacket::create(
+                    LevelEvent::SOUND_CLICK,
+                    250,
+                    new Vector3(3.5, 64.0, 3.5)
+                ));
+
+                // The named sound shape: the string is what the client resolves, and `burp` has no
+                // extra data at all while `note` packs two numbers into it. Both are sent so the
+                // default (-1) and the packed value are distinguishable.
+                $session->sendDataPacket(LevelSoundEventPacket::nonActorSound(
+                    LevelSoundEvent::BURP,
+                    new Vector3(4.5, 64.0, 4.5),
+                    false
+                ));
+                $session->sendDataPacket(LevelSoundEventPacket::nonActorSound(
+                    LevelSoundEvent::NOTE,
+                    new Vector3(4.5, 64.0, 4.5),
+                    false,
+                    (1 << 8) | 12
+                ));
+
+                // Same packet class, content the bridge cannot express: a block-break level event
+                // carries a network block state id, which the bridge has no table for. It must be
+                // reported as "cannot be forwarded, and here is why", not as an unknown class.
+                $session->sendDataPacket(LevelEventPacket::create(
+                    LevelEvent::PARTICLE_DESTROY,
+                    1,
+                    new Vector3(0.5, 64.0, 0.5)
+                ));
 
                 // Not in the whitelist: the host must count and report it rather than drop it
                 // silently, so the test can prove the boundary is still a boundary.

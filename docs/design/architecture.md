@@ -37,7 +37,7 @@
 
 出站走包级而不是 API 级，是因为 API 面太大而包面很小：十几个包就覆盖了消息、标题、
 表单、计分板、音效、粒子。而且包对象级映射天然免疫版本漂移 —— PM 冻结在某个
-Bedrock 版本，编码交给一直更新的 Nukkit。当前白名单 9 种，字段表在 `docs/design/protocol.md`。
+Bedrock 版本，编码交给一直更新的 Nukkit。当前白名单 12 种，字段表在 `docs/design/protocol.md`。
 
 投递方只有一个：宿主连上后，Nukkit 侧不再自己广播聊天/加入/退出消息（MONITOR 取消
 `PlayerChatEvent`、join/quit 消息置空），改成由 PM 的格式化结果唯一投递；宿主失联时

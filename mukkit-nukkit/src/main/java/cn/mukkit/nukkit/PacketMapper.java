@@ -49,6 +49,11 @@ final class PacketMapper {
             case "ClientboundCloseFormPacket" -> closeForm();
             case "ToastRequestPacket" -> toast(fields);
             case "PlaySoundPacket" -> sound(fields);
+            case "LevelEventPacket" -> fields.containsKey("particle")
+                    ? ParticleRouting.levelEvent(fields)
+                    : SoundRouting.levelEvent(fields);
+            case "LevelSoundEventPacket" -> SoundRouting.levelSound(fields);
+            case "SpawnParticleEffectPacket" -> ParticleRouting.effect(fields);
             case "SetDisplayObjectivePacket" -> objective(fields);
             case "SetScorePacket" -> score(fields);
             case "RemoveObjectivePacket" -> removeObjective(fields);

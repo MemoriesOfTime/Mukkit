@@ -126,7 +126,7 @@ foreach ($titles as $op) {
 }
 $check(
     'title text and animation times survive',
-    ($byType['title']['text'] ?? '') === 'Mukkit Packet'
+    ($byType['title']['text'] ?? '') === 'Mukkit M4'
         && ($byType['times']['fadeInTime'] ?? -1) === 10
         && ($byType['times']['stayTime'] ?? -1) === 40
         && ($byType['times']['fadeOutTime'] ?? -1) === 10,
@@ -225,6 +225,112 @@ $check(
     (string) json_encode($removals)
 );
 
+// ---------------------------------------------------------------- particles
+
+$levelEvents = $packetsOf($ops, 'LevelEventPacket');
+//One packet class, two families. Split by shape rather than by count, so adding a sound does not
+//silently change what "both particles" means.
+$byParticle = [];
+$bySound = [];
+foreach ($levelEvents as $op) {
+    if (array_key_exists('particle', $op['f'])) {
+        $byParticle[(string) $op['f']['particle']] = $op['f'];
+    } elseif (array_key_exists('event', $op['f'])) {
+        $bySound[(int) $op['f']['event']] = $op['f'];
+    }
+}
+// Note the second name: PocketMine gives id 33 two constants (`FALLING_DUST` and `DUST`) and this
+// bridge sends the first one, so a `DustParticle` arrives as `falling_dust`. Nukkit has the same
+// pair as one id, so the particle is identical - the name is only how it is written down.
+$check(
+    'both level-event particles travel as names, not ids',
+    count($byParticle) === 2 && array_keys($byParticle) === ['flame', 'falling_dust'],
+    (string) json_encode($byParticle)
+);
+$check(
+    'a particle keeps its coordinates',
+    abs((float) ($byParticle['flame']['x'] ?? 0) - 1.5) < 1e-6
+        && abs((float) ($byParticle['flame']['y'] ?? 0) - 64.25) < 1e-6
+        && abs((float) ($byParticle['flame']['z'] ?? 0) + 2.5) < 1e-6,
+    (string) json_encode($byParticle['flame'] ?? null)
+);
+$check(
+    'the extra int travels untouched (dust carries its colour)',
+    ($byParticle['flame']['data'] ?? -1) === 0 && ($byParticle['falling_dust']['data'] ?? 0) === 0xFF00FF,
+    (string) json_encode($byParticle)
+);
+
+$effects = $packetsOf($ops, 'SpawnParticleEffectPacket');
+$check(
+    'a named effect keeps its identifier and its actor id',
+    count($effects) === 1
+        && ($effects[0]['f']['particleName'] ?? '') === 'minecraft:villager_happy'
+        && ($effects[0]['f']['actorUniqueId'] ?? 0) === -1
+        && abs((float) ($effects[0]['f']['y'] ?? 0) - 65.0) < 1e-6
+        //`??` would report a present-but-null molang as missing, which is the case under test.
+        && array_key_exists('molang', $effects[0]['f'] ?? [])
+        && $effects[0]['f']['molang'] === null,
+    (string) json_encode($effects)
+);
+
+// ---------------------------------------------------------------- sounds
+
+// The two sound shapes disagree about how much of the identity is a number, and the bridge follows
+// each one's own rule. A level-event sound is a protocol id (1000 is "click" for every client on
+// every build), so the number crosses. A named sound is renumbered across builds, so only the
+// string crosses.
+$check(
+    'a level-event sound travels as its protocol id',
+    array_keys($bySound) === [1000]
+        && ($bySound[1000]['data'] ?? -1) === 250
+        && abs((float) ($bySound[1000]['x'] ?? 0) - 3.5) < 1e-6
+        && abs((float) ($bySound[1000]['z'] ?? 0) - 3.5) < 1e-6,
+    (string) json_encode($bySound)
+);
+
+$levelSounds = $packetsOf($ops, 'LevelSoundEventPacket');
+$byName = [];
+foreach ($levelSounds as $op) {
+    $byName[(string) ($op['f']['sound'] ?? '')] = $op['f'];
+}
+$check(
+    'a named sound travels as a name, never as an id',
+    count($byName) === 2 && array_keys($byName) === ['burp', 'note'],
+    (string) json_encode($byName)
+);
+//`burp` has no extra data, and the field must still be there with the value PocketMine uses for
+//"none" — a missing field and a -1 mean different things to whoever reads the op.
+$check(
+    'a sound with no extra data says so instead of omitting the field',
+    ($byName['burp']['extraData'] ?? 'missing') === -1,
+    (string) json_encode($byName['burp'] ?? null)
+);
+$check(
+    'a sound that does carry extra data keeps it (note packs instrument and pitch)',
+    ($byName['note']['extraData'] ?? -1) === ((1 << 8) | 12),
+    (string) json_encode($byName['note'] ?? null)
+);
+$check(
+    'the actor fields a non-actor sound leaves alone are stated, not guessed',
+    ($byName['burp']['entityType'] ?? '') === ':'
+        && ($byName['burp']['isBabyMob'] ?? true) === false
+        && ($byName['burp']['disableRelativeVolume'] ?? true) === false
+        && ($byName['burp']['actorUniqueId'] ?? 0) === -1
+        && array_key_exists('fireX', $byName['burp']) && $byName['burp']['fireX'] === null,
+    (string) json_encode($byName['burp'] ?? null)
+);
+
+// The same class with content the bridge cannot express: a block-break level event. It must be
+// reported for the right reason, and it must not become an op. Sound events no longer land here -
+// they used to, which is what this test was pinning before they were bridged.
+$check(
+    'a level event that is neither a particle nor a sound is reported for what it is',
+    str_contains($logs, 'LevelEventPacket cannot be forwarded')
+        && str_contains($logs, 'is neither a particle bit nor a sound')
+        && str_contains($logs, 'block state id'),
+    trim($logs)
+);
+
 $texts = $packetsOf($ops, 'TextPacket');
 $check(
     'text still maps alongside the new classes',
@@ -272,6 +378,9 @@ $whitelist = [
     'ClientboundCloseFormPacket',
     'ToastRequestPacket',
     'PlaySoundPacket',
+    'LevelEventPacket',
+    'LevelSoundEventPacket',
+    'SpawnParticleEffectPacket',
     'SetDisplayObjectivePacket',
     'SetScorePacket',
     'RemoveObjectivePacket',

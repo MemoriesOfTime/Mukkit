@@ -52,11 +52,13 @@ on a real client.
 | Install form | ✅ verified in-bridge | One jar dropped into stock Nukkit-MOT's `plugins/`; no server modifications |
 | PM plugin loading | ✅ verified in-bridge | Unmodified `.phar`, loaded by PM's own `PluginManager` |
 | Event surface | ✅ verified in-bridge | 19 wire names: 5 notifications + 14 decision-type (hold → await verdict → replay) |
-| Outbound packet mapping | ✅ verified in-bridge | 9 packet kinds: message, title, form, scoreboard, sound; disconnect goes through `Player.close()` separately |
+| Outbound packet mapping | ✅ verified in-bridge | 12 packet kinds: message, title, form, scoreboard, sound packet, both particle shapes, both sound shapes; disconnect goes through `Player.close()` separately |
 | Forms | ✅ verified in-bridge | `sendForm()` displays; responses land in `handleResponse()` |
 | Player state / inventory | ✅ verified in-bridge | Position, health, gamemode, flight, name tag, score tag, scale, invisibility, XP, hunger, effects, slots 0–40 both ways |
 | World mirror | ✅ verified in-bridge | Chunk subscription, block reads/writes, multi-world, clock, spawn and difficulty; long-run drift not verified |
 | Entities | ✅ partial | Types present in PM5 become real entities with position, health, name tag, scale, invisibility and effects; types missing from PM5 are rejected with `entity.unsupported` |
+| Particles | ✅ verified in-bridge | `World::addParticle()` (world-wide *and* explicit recipients), `SpawnParticleEffectPacket`; particle ids are remapped per recipient protocol; on-device pending |
+| Sounds | ✅ verified in-bridge | `World::addSound()` for every PM5 sound class: level-event sounds travel by protocol id, named sounds by name; on-device pending |
 | Containers / block entities | ✅ verified in-bridge | Windows, transactions, `getTile()` for chests/signs/furnaces; on-device pending |
 | Commands / permissions / kick | ✅ verified in-bridge | Player commands go into PM's `CommandMap`, OP and `default: op` cross the bridge, `kick()` really disconnects |
 | Real plugins | ✅ loadable | The Docker real-plugin suite loads 7 Poggit plugins; 2 of them need a PHP build with threads |
@@ -65,8 +67,10 @@ on a real client.
 
 **Boundaries**: no weather (PM5 has no API); no entity inventory/equipment or AI; no per-player spawn
 point (bed and lobby points stay on Nukkit's side); the tab-list display name is not mirrored; difficulty
-is one value for the whole server on Nukkit and is reported as such; `block.place`, `player.move`, damage replay and similar are
-deliberately not bridged; blocks travel as legacy id + meta, so some modern states collapse. The full
+is one value for the whole server on Nukkit and is reported as such; seven PocketMine sound names
+(education-edition leftovers) have no counterpart in this Nukkit build and are reported rather than
+substituted; `block.place`, `player.move`, damage replay and similar are deliberately not bridged;
+blocks travel as legacy id + meta, so some modern states collapse. The full
 list and rationale are in
 [`docs/design/events.md`](docs/design/events.md) and
 [`docs/design/graft-map.md`](docs/design/graft-map.md).

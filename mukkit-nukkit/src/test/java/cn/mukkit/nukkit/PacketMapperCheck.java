@@ -43,7 +43,7 @@ public final class PacketMapperCheck {
         GameVersion oldest = oldestEncodable(versions);
         GameVersion newest = versions[versions.length - 1];
 
-        builtInCases();
+        builtInCases(oldest, newest);
 
         if (args.length > 0) {
             Path fixture = Path.of(args[0]);
@@ -76,7 +76,7 @@ public final class PacketMapperCheck {
 
     // ---------------------------------------------------------------- built-in cases
 
-    private static void builtInCases() {
+    private static void builtInCases(GameVersion oldest, GameVersion newest) {
         // Anything outside the whitelist must be refused, not guessed at: the host counts those
         // separately, and silently inventing a packet would hide plugin bugs.
         check("unknown class returns null", PacketMapper.map("PlayerListPacket", Map.of()) == null);
@@ -144,6 +144,202 @@ public final class PacketMapperCheck {
                 Map.of("type", "bogus"))));
         check("unknown display slot throws", throwsOn(() -> PacketMapper.map("SetDisplayObjectivePacket",
                 Map.of("displaySlot", "bogus"))));
+
+        particles(oldest, newest);
+        sounds(oldest, newest);
+    }
+
+    /**
+     * Sounds, where the two packet shapes follow opposite rules and getting them mixed up is
+     * silent.
+     *
+     * <p>A level-event sound is a protocol id: the number crosses and nothing is remapped, because
+     * the number <em>is</em> what the client reads. A named sound is renumbered across builds, so
+     * only the string crosses and this side resolves it against the running jar. The third thing
+     * pinned here is a regression: the particle remapper used to treat every level event as a
+     * particle and OR the particle bit onto sound ids, which turned "orb" into an unrelated
+     * particle instead of a sound.</p>
+     */
+    private static void sounds(GameVersion oldest, GameVersion newest) {
+        int mask = cn.nukkit.network.protocol.LevelEventPacket.EVENT_ADD_PARTICLE_MASK;
+
+        // --- the protocol-id shape
+        cn.nukkit.network.protocol.LevelEventPacket orb =
+                (cn.nukkit.network.protocol.LevelEventPacket) PacketMapper.map("LevelEventPacket",
+                        Map.of("event", 1051, "data", 0, "x", 0.5, "y", 64.0, "z", -3.5));
+        check("a sound level event keeps its protocol id", orb.evid == 1051);
+        check("a sound level event is not given the particle bit", (orb.evid & mask) == 0);
+        check("a sound level event keeps its data int", orb.data == 0);
+        check("a sound level event keeps fractional coordinates", orb.x == 0.5f && orb.z == -3.5f);
+
+        check("a level event below the sound range throws", throwsOn(() -> PacketMapper.map(
+                "LevelEventPacket", Map.of("event", 2021))));
+        check("a block-break level event is not accepted as a sound", throwsOn(() -> PacketMapper.map(
+                "LevelEventPacket", Map.of("event", 3600))));
+
+        // The regression: the particle path must leave a sound alone rather than remapping it.
+        check("a sound is not remapped as a particle", ParticleRouting.forPlayer(orb, oldest, 0) == orb);
+        check("and its id survives a round through the router",
+                ((cn.nukkit.network.protocol.LevelEventPacket)
+                        ParticleRouting.forPlayer(orb, oldest, 0)).evid == 1051);
+
+        // --- the named shape
+        check("the sound table comes from this jar, not from a constant list",
+                SoundRouting.knownNames() > 500);
+        check("a name resolves to the id this build uses",
+                Integer.valueOf(cn.nukkit.network.protocol.LevelSoundEventPacket.SOUND_PLACE)
+                        .equals(SoundRouting.soundId("place")));
+        check("an early name resolves to its early id",
+                Integer.valueOf(cn.nukkit.network.protocol.LevelSoundEventPacket.SOUND_ITEM_USE_ON)
+                        .equals(SoundRouting.soundId("item.use.on")));
+
+        Map<String, Object> noteFields = new java.util.LinkedHashMap<>();
+        noteFields.put("sound", "note");
+        noteFields.put("x", 4.5);
+        noteFields.put("y", 64.0);
+        noteFields.put("z", 4.5);
+        noteFields.put("extraData", 268);
+        noteFields.put("entityType", ":");
+        noteFields.put("isBabyMob", false);
+        noteFields.put("disableRelativeVolume", true);
+        noteFields.put("actorUniqueId", -1L);
+        noteFields.put("fireX", 1.0);
+        noteFields.put("fireY", 2.0);
+        noteFields.put("fireZ", 3.0);
+        cn.nukkit.network.protocol.LevelSoundEventPacket note =
+                (cn.nukkit.network.protocol.LevelSoundEventPacket)
+                        PacketMapper.map("LevelSoundEventPacket", noteFields);
+        check("a named sound resolves to Nukkit's id for it",
+                note.sound == cn.nukkit.network.protocol.LevelSoundEventPacket.SOUND_NOTE);
+        check("a named sound keeps its fractional position", note.x == 4.5f && note.z == 4.5f);
+        check("a named sound keeps its packed extra data", note.extraData == 268);
+        check("the actor type travels as PocketMine's placeholder", ":".equals(note.entityIdentifier));
+        check("PocketMine's disableRelativeVolume is Nukkit's isGlobal", note.isGlobal);
+        check("a non-actor sound keeps actor id -1", note.entityUniqueId == -1L);
+        check("a fire position survives when given",
+                note.fireAtPosition != null && note.fireAtPosition.y == 2.0f);
+
+        cn.nukkit.network.protocol.LevelSoundEventPacket burp =
+                (cn.nukkit.network.protocol.LevelSoundEventPacket) PacketMapper.map("LevelSoundEventPacket",
+                        Map.of("sound", "burp", "x", 0, "y", 0, "z", 0));
+        check("a sound with no extra data defaults to -1", burp.extraData == -1);
+        check("a sound with no fire position leaves it null", burp.fireAtPosition == null);
+
+        check("an unknown sound name throws", throwsOn(() -> PacketMapper.map("LevelSoundEventPacket",
+                Map.of("sound", "not_a_sound"))));
+        // PocketMine ships seven education-edition names this Nukkit build does not have. They must
+        // be refused with the name in the log, not silently mapped to the nearest neighbour.
+        check("a name this Nukkit build does not have throws",
+                SoundRouting.soundId("dash_ready") == null);
+        check("and mapping it reports the name", throwsOn(() -> PacketMapper.map(
+                "LevelSoundEventPacket", Map.of("sound", "dash_ready"))));
+
+        // Both shapes must survive Nukkit's own encoder at both ends of the version range.
+        check("a sound level event encodes", encode(orb, newest).length > 0);
+        check("a named sound encodes", encode(note, newest).length > 0);
+        check("a named sound encodes for the oldest client too", encode(note, oldest).length > 0);
+    }
+
+    /**
+     * Particles: one id plus an int, wrapped in a level event, and a name the client looks up.
+     *
+     * <p>The interesting part is not the field copy but the per-recipient adjustment: Nukkit remaps
+     * particle ids for older protocols and for NetEase clients, and a bridge that skipped that
+     * would draw a <em>different</em> particle on those clients rather than none. The shifting id is
+     * discovered rather than hard-coded, so this stays honest if the table moves.</p>
+     */
+    private static void particles(GameVersion oldest, GameVersion newest) {
+        int mask = cn.nukkit.network.protocol.LevelEventPacket.EVENT_ADD_PARTICLE_MASK;
+
+        cn.nukkit.network.protocol.LevelEventPacket flame =
+                (cn.nukkit.network.protocol.LevelEventPacket) PacketMapper.map("LevelEventPacket",
+                        Map.of("particle", "flame", "data", 0, "x", 1.5, "y", 64.25, "z", -2.5));
+        check("particle bit is set", (flame.evid & mask) == mask);
+        check("flame resolves to Nukkit's own flame id", (flame.evid & ~mask) == cn.nukkit.level.particle.Particle.TYPE_FLAME);
+        check("particle keeps fractional and negative coordinates",
+                flame.x == 1.5f && flame.y == 64.25f && flame.z == -2.5f);
+        check("particle keeps its data int", flame.data == 0);
+
+        check("an unknown particle name throws", throwsOn(() -> PacketMapper.map("LevelEventPacket",
+                Map.of("particle", "not_a_particle"))));
+
+        int shifting = firstShiftingId(oldest);
+        check("this Nukkit build remaps some particle ids for old clients", shifting > 0);
+        if (shifting > 0) {
+            String name = nameOf(shifting);
+            check("every Nukkit particle id has a name to send", name != null);
+            if (name != null) {
+                cn.nukkit.network.protocol.LevelEventPacket packet =
+                        (cn.nukkit.network.protocol.LevelEventPacket) PacketMapper.map("LevelEventPacket",
+                                Map.of("particle", name, "data", 7, "x", 1.0, "y", 2.0, "z", 3.0));
+                check("a name taken from Nukkit's table maps back to its id",
+                        (packet.evid & ~mask) == shifting);
+
+                cn.nukkit.network.protocol.LevelEventPacket old =
+                        (cn.nukkit.network.protocol.LevelEventPacket)
+                                ParticleRouting.forPlayer(packet, oldest, 0);
+                check("an old client gets the id its protocol knows",
+                        (old.evid & ~mask) == cn.nukkit.level.particle.Particle.getMultiversionId(oldest, shifting));
+                check("remapping keeps the payload", old.data == 7 && old.x == 1.0f && old.z == 3.0f);
+                check("the shared packet is not mutated for the next recipient",
+                        (packet.evid & ~mask) == shifting);
+                check("a current-version client gets the packet untouched",
+                        ParticleRouting.forPlayer(packet, newest, 0) == packet
+                                || ((cn.nukkit.network.protocol.LevelEventPacket)
+                                        ParticleRouting.forPlayer(packet, newest, 0)).evid == packet.evid);
+            }
+        }
+
+        cn.nukkit.network.protocol.SpawnParticleEffectPacket effect =
+                (cn.nukkit.network.protocol.SpawnParticleEffectPacket) PacketMapper.map(
+                        "SpawnParticleEffectPacket",
+                        Map.of("particleName", "minecraft:villager_happy", "x", 2.5, "y", 65.0, "z", -1.5,
+                                "actorUniqueId", -1, "molang", "{\"variable.size\":1.0}"));
+        check("named effect keeps its identifier",
+                "minecraft:villager_happy".equals(effect.identifier));
+        check("named effect keeps its actor id and position",
+                effect.uniqueEntityId == -1L && effect.position.y == 65.0f);
+        check("named effect keeps molang when given",
+                effect.molangVariablesJson.isPresent()
+                        && effect.molangVariablesJson.get().contains("variable.size"));
+
+        cn.nukkit.network.protocol.SpawnParticleEffectPacket inNether =
+                (cn.nukkit.network.protocol.SpawnParticleEffectPacket)
+                        ParticleRouting.forPlayer(effect, newest, cn.nukkit.level.Level.DIMENSION_NETHER);
+        check("a named effect is placed in the recipient's dimension",
+                inNether.dimensionId == cn.nukkit.level.Level.DIMENSION_NETHER);
+        check("the original effect stays in its own dimension",
+                effect.dimensionId == cn.nukkit.level.Level.DIMENSION_OVERWORLD);
+
+        check("an effect without a name throws", throwsOn(() -> PacketMapper.map(
+                "SpawnParticleEffectPacket", Map.of())));
+    }
+
+    /** The first particle id this build encodes differently for {@code version}, or -1. */
+    private static int firstShiftingId(GameVersion version) {
+        for (int id = 1; id < 200; id++) {
+            if (cn.nukkit.level.particle.Particle.getMultiversionId(version, id) != id) {
+                return id;
+            }
+        }
+        return -1;
+    }
+
+    /** The bridge's spelling of a particle id: Nukkit's `TYPE_*` constant, lowercased. */
+    private static String nameOf(int id) {
+        for (java.lang.reflect.Field field : cn.nukkit.level.particle.Particle.class.getFields()) {
+            if (!field.getName().startsWith("TYPE_") || field.getType() != int.class) {
+                continue;
+            }
+            try {
+                if (field.getInt(null) == id) {
+                    return field.getName().substring("TYPE_".length()).toLowerCase(java.util.Locale.ROOT);
+                }
+            } catch (IllegalAccessException e) {
+                return null;
+            }
+        }
+        return null;
     }
 
     // ---------------------------------------------------------------- fixture

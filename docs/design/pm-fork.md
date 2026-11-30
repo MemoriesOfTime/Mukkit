@@ -195,7 +195,7 @@ Nukkit 的 `PlayerCommandPreprocessEvent` → `command` op（带玩家 uuid）�
 - 区块由 Nukkit 推送并建成真 `Chunk`；`BridgeWorldProvider` 本身不生成区块。
 - 玩家 `viewDistance` 保持 -1，避免 PM 自己去 order/生成区块；区块只走镜像。
 - 出站包映射在宿主与适配器，fork 的 `sendDataPacket()` 只入队不编码；
-  白名单 9 种，见 [`protocol.md`](protocol.md)。
+  白名单 12 种，见 [`protocol.md`](protocol.md)。
 
 `BridgedSession::truncateOutbox()` 在应用入站状态时会丢掉这次应用**新产生**的包，但保留同一
 tick 里更早排队的包。不丢的话，`setGamemode()` 触发的 `SetPlayerGameTypePacket` 会立刻回到
@@ -228,13 +228,36 @@ tick 里更早排队的包。不丢的话，`setGamemode()` 触发的 `SetPlayer
 `BridgedSession::sendDataPacket()` 只做"入队不编码"。加包不需要碰 PM 源码，也不需要碰它的
 协议版本。宿主 tick 必须先排空 outbox 再取日志，否则映射包产生的丢包警告会被推到下一 tick。
 
-JVM 侧两处翻译值得记住：
+**有一类包不在会话上**：`World::addParticle()` / `addSound()` 不调 `sendDataPacket()`，
+它们把包按区块排进 `$packetBuffersByChunk`，等 `World::tick()` 冲给那个区块的监听者。镜像世界
+不进 `WorldManager::tick()`（`untickedWorlds`），所以这条队列只写不读：插件要的粒子谁都看不到，
+队列只涨不消。fork 里补了两个类，都是新文件、不改进上游任何一个：
+
+| 新增（`src/mukkit/`） | 作用 |
+|---|---|
+| `BridgeWorld extends World` | `getViewersForPosition()` 答"这个世界里的全部桥接玩家"（键必须用 `spl_object_id`，上游拿它和显式收件人求交集）；`broadcastPacketToViewers()` 直接投会话，不排队 |
+| `BridgeBroadcaster implements PacketBroadcaster` | 会话的 broadcaster 原来是空实现，于是 `$world->addParticle($pos, $p, $players)` 这条走 `NetworkBroadcastUtils` 的路径静默失败。现在它把包塞进每个收件人的 outbox |
+
+实体动画那一路（`StandardEntityEventBroadcaster`）仍然接一个空实现：动画包不在桥的范围内，
+Nukkit 自己会动。
+
+**音效因此不需要再动 fork**：`addSound()` 走的就是上面这两个口子，接好一次两类都通。
+代价是 refactor 时要留意 ``BridgeWorld`` 与 `BridgeBroadcaster` 是"投递层"而不是"粒子层"——
+谁把它们当成粒子专用的，下次就会顺手删掉。
+
+JVM 侧三处翻译值得记住：
 
 - **`PlaySoundPacket` 的坐标是整块**。Nukkit 的字段是 `int`，编码时 `<< 3`；它自己的
   `Level::addSound()` 填的是 `getFloorX()`。所以 PM 的浮点坐标必须向下取整（负数朝 -∞，
   不是朝 0），否则音效落点差一格。
 - **枚举不能传序号**。`DisplaySlot` 在 Nukkit 是枚举、在 PM 是字符串，`SortOrder` 也是枚举；
   桥上传名字，两侧各自解析。
+- **粒子 id 是收件人的**。`Particle::getMultiversionId()` 会按协议版本重映射一小撮 id，并对
+  网易客户端把某个 id 之后的全部 +1；`SpawnParticleEffectPacket` 的 `dimensionId` 也得换成
+  收件人所在地形的维度。所以粒子包在发之前逐玩家重算一次，而不是发同一个对象。
+- **音效的两条规则相反**。level event 音效的 id 是协议常量（`evid` 原样写线），不重映射；
+  `LevelSoundEventPacket` 的 id 会随构建变，所以过桥的是名字，靠 Nukkit 自己的
+  `getSoundName()` 反查。细节在 [`protocol.md`](protocol.md) 的"音效"一节。
 
 ## 玩家状态：用公共 API 做影子副本
 
@@ -304,7 +327,7 @@ diff），也不 vendor 整份源码（上游一升级就是几万行噪声）�
 - 升级基线 = 换 base + 重打补丁 + 跑 L3
 - 基线：`6a7cc02e9dff59b69241aa0bcffdb9903ce86beb`（pmmp `stable`，`git describe` =
   `5.44.3-2-g6a7cc02e9`，2026-07-09）。当前单个 patch 重建出的 tree hash 是
-  `a9a12ed06ddda00d394018e8cc9f7f39bfc9f823`。
+  `885d33ed640b368d72641c0ea5d2d19dbd2ba92a`。
 
 **`vendor/` 是这一步的硬依赖。** jar 里除了 `src` 还要 `vendor`（composer 依赖，13 MB），少了
 它 `./gradlew build` 一样成功——只是打出一个 2 MB 的 jar，到用户机器上 PM 起不来。所以

@@ -567,6 +567,93 @@ $check(
     $clock()
 );
 
+// ---------------------------------------------------------------- particles
+// `World::addParticle()` never touches a session: it asks the world who is looking, then queues
+// the packet per chunk for `World::tick()` to flush - and a mirrored world is never ticked. Before
+// the bridge world existed this produced no op at all and a queue that only grew. The plugin here
+// is ordinary code: `$world->addParticle($pos, new FlameParticle())`.
+$packetsOf = static function (array $ops, string $class): array {
+    return array_values(array_filter(
+        $ops,
+        static fn (array $op): bool => ($op['o'] ?? '') === 'packet' && ($op['cls'] ?? '') === $class
+    ));
+};
+
+$ops = $profile->tick([['k' => 'command', 'sender' => 'console', 'line' => 'm5particle 1.5 64.25 -2.5 flame']]);
+$particles = $packetsOf($ops, 'LevelEventPacket');
+$check(
+    'a world-wide addParticle() reaches the player',
+    count($particles) === 1
+        && ($particles[0]['to'] ?? '') === $uuid
+        && ($particles[0]['f']['particle'] ?? '') === 'flame',
+    (string) json_encode($particles)
+);
+$check(
+    'with the position the plugin asked for, fractions included',
+    abs((float) ($particles[0]['f']['x'] ?? 0) - 1.5) < 1e-6
+        && abs((float) ($particles[0]['f']['y'] ?? 0) - 64.25) < 1e-6
+        && abs((float) ($particles[0]['f']['z'] ?? 0) + 2.5) < 1e-6,
+    (string) json_encode($particles[0]['f'] ?? null)
+);
+$check(
+    'and the particle is not reported as an unmappable packet',
+    !str_contains($messages($ops), 'packet.unsupported'),
+    $messages($ops)
+);
+
+// The explicit-recipient form takes a different branch upstream (`NetworkBroadcastUtils`, i.e. the
+// session broadcaster) and used to be dropped by a stub that implemented it as an empty method.
+$ops = $profile->tick([['k' => 'command', 'sender' => 'console', 'line' => 'm5particleone 3.5 64.0 1.5 heart']]);
+$one = $packetsOf($ops, 'LevelEventPacket');
+$check(
+    'a particle addressed to one player reaches that player',
+    count($one) === 1
+        && ($one[0]['to'] ?? '') === $uuid
+        && ($one[0]['f']['particle'] ?? '') === 'heart',
+    (string) json_encode($one)
+);
+
+// ---------------------------------------------------------------- sounds
+// `World::addSound()` reaches the sessions through the same two paths as `addParticle()`, so this
+// also re-checks the delivery fix from the world's own API rather than a hand-built packet.
+//
+// `orb` is a level event: the id is the wire value (1051) and the data int is the sound's own
+// parameter. `note` is a named level sound: only the string survives the crossing, and the two
+// numbers it carries (instrument, pitch) are packed into extraData by PocketMine's own class.
+$ops = $profile->tick([['k' => 'command', 'sender' => 'console', 'line' => 'm5sound 0 64 0 orb']]);
+$orb = $packetsOf($ops, 'LevelEventPacket');
+$check(
+    'addSound() reaches the bridge as a sound level event, not a particle',
+    count($orb) === 1
+        && ($orb[0]['f']['event'] ?? 0) === 1051
+        && !array_key_exists('particle', $orb[0]['f'])
+        && abs((float) ($orb[0]['f']['y'] ?? 0) - 64.0) < 1e-6,
+    (string) json_encode($orb)
+);
+
+// Pitch rides in the data int, so this distinguishes "the sound plays" from "the sound plays at
+// the pitch the plugin asked for".
+$ops = $profile->tick([['k' => 'command', 'sender' => 'console', 'line' => 'm5sound 0 64 0 pop']]);
+$pop = $packetsOf($ops, 'LevelEventPacket');
+$check(
+    'the data int a sound carries is the sound\'s parameter, not a channel',
+    count($pop) === 1 && ($pop[0]['f']['event'] ?? 0) === 1030 && ($pop[0]['f']['data'] ?? -1) === 500,
+    (string) json_encode($pop)
+);
+
+$ops = $profile->tick([['k' => 'command', 'sender' => 'console', 'line' => 'm5sound 0 64 0 note']]);
+$note = $packetsOf($ops, 'LevelSoundEventPacket');
+$check(
+    'a named sound reaches the bridge as a name with its packed extra data',
+    count($note) === 1
+        && ($note[0]['f']['sound'] ?? '') === 'note'
+        && ($note[0]['f']['extraData'] ?? -1) === ((1 << 8) | 12)
+        && ($note[0]['f']['entityType'] ?? '') === ':'
+        && ($note[0]['f']['isBabyMob'] ?? true) === false
+        && ($note[0]['f']['actorUniqueId'] ?? 0) === -1,
+    (string) json_encode($note)
+);
+
 // ---------------------------------------------------------------- chunk unload
 // The chunk the player stands in is pinned by PocketMine's own player chunk loader. The streamer
 // never asks to unload such a chunk; if somebody does, keeping it is the only safe answer.

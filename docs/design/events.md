@@ -43,7 +43,9 @@
 
 **不是桥事件、但插件也会收到的**：`PlayerKickEvent`（只限 PM 主动踢）、`EntityDespawnEvent`
 （镜像实体从快照消失）、`PlayerGameModeChangeEvent`（Nukkit 改模式时由 `setGamemode()` 触发，
-可被插件否决）。
+可被插件否决）、`WorldParticleEvent` / `WorldSoundEvent`（`$world->addParticle()` /
+`$world->addSound()` 在 PM 内同步触发，取消后连包都不会产生 —— 它们跑在插件调 API 的那次调用里，
+与桥无关）。
 
 ## 三条约定，19 条事件都适用
 

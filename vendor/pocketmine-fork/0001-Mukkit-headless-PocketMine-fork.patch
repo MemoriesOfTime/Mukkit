@@ -1,4 +1,4 @@
-From f2d7b58ef3d72855e09bc8e70e905c0fc2a56e74 Mon Sep 17 00:00:00 2001
+From 6d6a74b47ccd7835b85ab620318d5c44f66fddd3 Mon Sep 17 00:00:00 2001
 From: LT_Name <572413378@qq.com>
 Date: Wed, 18 Nov 2026 22:24:12 +0800
 Subject: [PATCH] Mukkit: headless PocketMine fork
@@ -8,21 +8,23 @@ Squashed fork changes: externally driven boot/tick, headless network and world s
  src/Server.php                       |  53 +-
  src/entity/Entity.php                |  12 +
  src/mukkit/BridgeBlocks.php          | 111 ++++
+ src/mukkit/BridgeBroadcaster.php     |  47 ++
  src/mukkit/BridgeEffects.php         | 163 ++++++
  src/mukkit/BridgeEntityMirror.php    | 361 +++++++++++++
  src/mukkit/BridgeEvents.php          | 543 +++++++++++++++++++
  src/mukkit/BridgeOps.php             |  69 +++
  src/mukkit/BridgePlayerInventory.php | 362 +++++++++++++
  src/mukkit/BridgePlayerState.php     | 393 ++++++++++++++
+ src/mukkit/BridgeWorld.php           |  56 ++
  src/mukkit/BridgeWorldData.php       |  86 +++
  src/mukkit/BridgeWorldMirror.php     | 765 +++++++++++++++++++++++++++
  src/mukkit/BridgeWorldProvider.php   |  81 +++
  src/mukkit/BridgeWorldState.php      | 182 +++++++
  src/mukkit/BridgedPlayer.php         |  89 ++++
  src/mukkit/BridgedPlayers.php        | 218 ++++++++
- src/mukkit/BridgedSession.php        | 191 +++++++
+ src/mukkit/BridgedSession.php        | 199 +++++++
  src/mukkit/HeadlessLogger.php        |  84 +++
- src/mukkit/HeadlessServer.php        |  98 ++++
+ src/mukkit/HeadlessServer.php        |  97 ++++
  src/mukkit/SyncAsyncPool.php         | 144 +++++
  src/mukkit/Yaml.php                  | 390 ++++++++++++++
  src/mukkit/polyfill.php              |  39 ++
@@ -34,14 +36,16 @@ Squashed fork changes: externally driven boot/tick, headless network and world s
  src/mukkit/polyfill/yaml.php         |  63 +++
  src/scheduler/AsyncTask.php          |  11 +
  src/world/WorldManager.php           |  40 +-
- 29 files changed, 5660 insertions(+), 13 deletions(-)
+ 31 files changed, 5770 insertions(+), 13 deletions(-)
  create mode 100644 src/mukkit/BridgeBlocks.php
+ create mode 100644 src/mukkit/BridgeBroadcaster.php
  create mode 100644 src/mukkit/BridgeEffects.php
  create mode 100644 src/mukkit/BridgeEntityMirror.php
  create mode 100644 src/mukkit/BridgeEvents.php
  create mode 100644 src/mukkit/BridgeOps.php
  create mode 100644 src/mukkit/BridgePlayerInventory.php
  create mode 100644 src/mukkit/BridgePlayerState.php
+ create mode 100644 src/mukkit/BridgeWorld.php
  create mode 100644 src/mukkit/BridgeWorldData.php
  create mode 100644 src/mukkit/BridgeWorldMirror.php
  create mode 100644 src/mukkit/BridgeWorldProvider.php
@@ -309,6 +313,59 @@ index 000000000..ee79c8bcb
 +	{
 +		$stateId = self::stateIdFromIdMeta($id, $meta);
 +		return $stateId === null ? null : self::idMetaFromStateId($stateId);
++	}
++}
+diff --git a/src/mukkit/BridgeBroadcaster.php b/src/mukkit/BridgeBroadcaster.php
+new file mode 100644
+index 000000000..6683767af
+--- /dev/null
++++ b/src/mukkit/BridgeBroadcaster.php
+@@ -0,0 +1,47 @@
++<?php
++
++declare(strict_types=1);
++
++namespace pocketmine\mukkit;
++
++use pocketmine\network\mcpe\PacketBroadcaster;
++use pocketmine\network\mcpe\protocol\ClientboundPacket;
++
++/**
++ * What a `PacketBroadcaster` is for on a server with no sockets.
++ *
++ * Upstream has two ways to send one packet to several players. The direct one is a loop over
++ * `Player::getNetworkSession()->sendDataPacket()`, and a bridged session already queues that. The
++ * indirect one is `NetworkBroadcastUtils::broadcastPackets()`, which collects sessions and hands
++ * them to each session's broadcaster in one call - that is the path `$world->addParticle($pos,
++ * $p, [$player])` takes, and the path `$world->addSound()` takes for explicit recipients. The stub
++ * a bridged session used to carry implemented it as an empty method, so a plugin asking for a
++ * particle for one player got silence: no error, no packet, nothing to notice but a missing effect.
++ *
++ * This implementation is the whole contract: a packet goes to the outbox of every recipient, and
++ * the host maps it from there like any other packet the plugin produced.
++ *
++ * One instance is shared by every session on purpose. `broadcastPackets()` groups recipients by
++ * broadcaster identity, so a shared instance means one call with all of them instead of one call
++ * per player - the same amount of work, fewer objects.
++ */
++final class BridgeBroadcaster implements PacketBroadcaster{
++
++	private static ?self $instance = null;
++
++	public static function instance() : self{
++		return self::$instance ??= new self();
++	}
++
++	/**
++	 * @param \pocketmine\network\mcpe\NetworkSession[] $recipients
++	 * @param ClientboundPacket[]                       $packets
++	 */
++	public function broadcastPackets(array $recipients, array $packets) : void{
++		foreach($recipients as $session){
++			foreach($packets as $packet){
++				$session->sendDataPacket($packet);
++			}
++		}
 +	}
 +}
 diff --git a/src/mukkit/BridgeEffects.php b/src/mukkit/BridgeEffects.php
@@ -2238,6 +2295,68 @@ index 000000000..c943edb61
 +		];
 +	}
 +}
+diff --git a/src/mukkit/BridgeWorld.php b/src/mukkit/BridgeWorld.php
+new file mode 100644
+index 000000000..134c4ba81
+--- /dev/null
++++ b/src/mukkit/BridgeWorld.php
+@@ -0,0 +1,56 @@
++<?php
++
++declare(strict_types=1);
++
++namespace pocketmine\mukkit;
++
++use pocketmine\math\Vector3;
++use pocketmine\network\mcpe\NetworkBroadcastUtils;
++use pocketmine\network\mcpe\protocol\ClientboundPacket;
++use pocketmine\world\World;
++
++/**
++ * A bridged world: no chunk tick, and a broadcast that actually leaves.
++ *
++ * `World::broadcastPacketToViewers()` does not send anything. It queues the packet per chunk and
++ * `World::tick()` flushes the queues to that chunk's listeners - and a mirrored world is never
++ * ticked (`WorldManager::$untickedWorlds`), so the queue is written to and never read. Two
++ * consequences, both silent: a plugin's `$world->addParticle()` / `$world->addSound()` reaches
++ * nobody, and the queue grows for the life of the process.
++ *
++ * On the host side there is also no answer to "who is a viewer": chunk listeners are registered by
++ * the network login flow, which a bridged player never runs. Empty viewers make the explicit form
++ * `$world->addParticle($pos, $p, $players)` drop its recipients too, because upstream intersects
++ * the argument with that (empty) set before sending.
++ *
++ * Both are answered here rather than in `World`, so the fork needs no new cut in an upstream file:
++ *
++ *  - every player in the world is a viewer. The bridge does not track per-player view distance -
++ *    the adapter streams a window around each player and the client culls what it cannot see -
++ *    so "in this world" is the only honest answer the host can give.
++ *  - a broadcast is delivered to those players right away, through the same helper upstream would
++ *    have used, instead of being queued for a tick that never comes.
++ */
++final class BridgeWorld extends World{
++
++	/**
++	 * Keyed by object id, not by entity id: upstream intersects this against the recipients of an
++	 * explicit `$world->addParticle($pos, $p, $players)` call with `spl_object_id()`, so the keys
++	 * are part of the contract, not an implementation detail.
++	 *
++	 * @return array<int, \pocketmine\player\Player>
++	 */
++	public function getViewersForPosition(Vector3 $pos) : array{
++		$viewers = [];
++		foreach($this->getPlayers() as $player){
++			$viewers[spl_object_id($player)] = $player;
++		}
++		return $viewers;
++	}
++
++	public function broadcastPacketToViewers(Vector3 $pos, ClientboundPacket $packet) : void{
++		//Not a loop of its own: `broadcastPackets()` is what flushes a buffered chunk, minus the
++		//buffer. It also keeps the "no recipients, no work" case in one place.
++		NetworkBroadcastUtils::broadcastPackets($this->getViewersForPosition($pos), [$packet]);
++	}
++}
 diff --git a/src/mukkit/BridgeWorldData.php b/src/mukkit/BridgeWorldData.php
 new file mode 100644
 index 000000000..584493079
@@ -3473,7 +3592,7 @@ index 000000000..e16386c9c
 +}
 diff --git a/src/mukkit/BridgedPlayers.php b/src/mukkit/BridgedPlayers.php
 new file mode 100644
-index 000000000..ee9dcf219
+index 000000000..c5e32cef5
 --- /dev/null
 +++ b/src/mukkit/BridgedPlayers.php
 @@ -0,0 +1,218 @@
@@ -3671,7 +3790,7 @@ index 000000000..ee9dcf219
 +		if($existing !== null){
 +			return $this->worlds[$name] = $existing;
 +		}
-+		$world = new World(
++		$world = new BridgeWorld(
 +			$this->server,
 +			$name,
 +			new BridgeWorldProvider(
@@ -3697,10 +3816,10 @@ index 000000000..ee9dcf219
 +}
 diff --git a/src/mukkit/BridgedSession.php b/src/mukkit/BridgedSession.php
 new file mode 100644
-index 000000000..888aef3b2
+index 000000000..4ab9b50ac
 --- /dev/null
 +++ b/src/mukkit/BridgedSession.php
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,199 @@
 +<?php
 +
 +declare(strict_types=1);
@@ -3728,11 +3847,13 @@ index 000000000..888aef3b2
 + *
 + * `Player` insists on a `NetworkSession`, and a lot of plugin-visible API funnels through it
 + * (`sendMessage()` is literally `getNetworkSession()->onChatMessage()`). Rather than reimplement
-+ * `Player`, this subclass keeps upstream's object graph and replaces the two things that would
++ * `Player`, this subclass keeps upstream's object graph and replaces the three things that would
 + * need a client:
 + *
 + *  - `sendDataPacket()` never encodes or writes; packets land in an outbox the bridge drains.
 + *  - `onChatMessage()` translates with the server language instead of the (absent) client's.
++ *  - the session's `PacketBroadcaster` delivers to outboxes instead of sockets, which is what
++ *    makes upstream's "send this to several players" helpers work at all.
 + *
 + * Everything else - rate limiters, handler chain, disconnect bookkeeping - is upstream code,
 + * which is the point: plugins see a normal session, not a stub with holes in it.
@@ -3766,7 +3887,13 @@ index 000000000..888aef3b2
 +			public function send(string $payload, bool $immediate, ?int $receiptId) : void{}
 +			public function close(string $reason = "unknown reason") : void{}
 +		};
-+		$broadcaster = new class implements PacketBroadcaster{
++		//Real, unlike the entity-event one below: `NetworkBroadcastUtils::broadcastPackets()` is how
++		//upstream sends one packet to several players (`$world->addParticle($pos, $p, $players)`),
++		//and the old stub turned those into nothing at all. See `BridgeBroadcaster`.
++		$broadcaster = BridgeBroadcaster::instance();
++		//Entity animation packets (`ActorEventPacket` and friends) stay out of the bridge: the
++		//entities a plugin sees are Nukkit's, and Nukkit already animates them itself.
++		$entityEvents = new class implements PacketBroadcaster{
 +			public function broadcastPackets(array $recipients, array $packets) : void{}
 +		};
 +		$typeConverter = TypeConverter::getInstance();
@@ -3783,7 +3910,7 @@ index 000000000..888aef3b2
 +			PacketPool::getInstance(),
 +			$sender,
 +			$broadcaster,
-+			new StandardEntityEventBroadcaster($broadcaster, $typeConverter),
++			new StandardEntityEventBroadcaster($entityEvents, $typeConverter),
 +			$compressor,
 +			$typeConverter,
 +			"127.0.0.1",
@@ -3984,10 +4111,10 @@ index 000000000..011ceebb9
 +}
 diff --git a/src/mukkit/HeadlessServer.php b/src/mukkit/HeadlessServer.php
 new file mode 100644
-index 000000000..249cdde4b
+index 000000000..16af99b06
 --- /dev/null
 +++ b/src/mukkit/HeadlessServer.php
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,97 @@
 +<?php
 +
 +/*
@@ -4010,7 +4137,6 @@ index 000000000..249cdde4b
 +use pocketmine\snooze\SleeperHandler;
 +use pocketmine\thread\log\AttachableThreadSafeLogger;
 +use pocketmine\thread\ThreadSafeClassLoader;
-+use pocketmine\world\World;
 +
 +final class HeadlessServer extends Server{
 +
@@ -4061,7 +4187,7 @@ index 000000000..249cdde4b
 +	protected function startupPrepareWorlds() : bool{
 +		$name = $this->defaultWorld;
 +		if($name !== null && $name !== ""){
-+			$world = new World(
++			$world = new BridgeWorld(
 +				$this,
 +				$name,
 +				new BridgeWorldProvider($this->getDataPath() . "worlds/" . $name, new BridgeWorldData($name)),

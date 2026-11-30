@@ -562,7 +562,8 @@ final class PmRuntime
                     continue;
                 }
                 try {
-                    $op = $this->mapPacket((string) $uuid, $packet);
+                    $note = null;
+                    $op = $this->mapPacket((string) $uuid, $packet, $note);
                 } catch (\Throwable $e) {
                     //One malformed packet must not take the whole host down: a plugin that
                     //builds a TextPacket by hand can leave typed properties uninitialised.
@@ -574,14 +575,21 @@ final class PmRuntime
                     continue;
                 }
                 $class = $packet::class;
-                $this->droppedPackets[$class] = ($this->droppedPackets[$class] ?? 0) + 1;
-                //One warning per class, not per packet: a plugin that sends a HUD every tick
+                //A class the whitelist does not know and a class whose *content* cannot be
+                //expressed are both dropped, but an operator reading the log needs to tell them
+                //apart: "LevelEventPacket is not in the whitelist" would be a lie when the
+                //particle id is the problem. `$note` is set by the mapper when it knows why.
+                $key = $note === null ? $class : $class . ' (' . $note . ')';
+                $this->droppedPackets[$key] = ($this->droppedPackets[$key] ?? 0) + 1;
+                //One warning per key, not per packet: a plugin that sends a HUD every tick
                 //would otherwise turn the log into noise and hide the one line that matters.
-                if (!isset($this->reportedUnsupported[$class])) {
-                    $this->reportedUnsupported[$class] = true;
+                if (!isset($this->reportedUnsupported[$key])) {
+                    $this->reportedUnsupported[$key] = true;
                     $this->logOps[] = Protocol::logOp(
                         'warn',
-                        'packet.unsupported: ' . $class . ' is not in the packet whitelist; dropped'
+                        $note === null
+                            ? 'packet.unsupported: ' . $class . ' is not in the packet whitelist; dropped'
+                            : 'packet.unsupported: ' . $class . ' cannot be forwarded: ' . $note . '; dropped'
                     );
                 }
             }
@@ -611,11 +619,15 @@ final class PmRuntime
      * the JVM side can resolve them against whichever Nukkit build it is running: no byte, no
      * protocol number and no enum ordinal ever crosses the bridge.
      *
-     * Everything not listed here is counted by the caller and reported, never guessed at.
+     * Everything not listed here is counted by the caller and reported, never guessed at. When a
+     * listed class arrives with content the bridge cannot express - a `LevelEventPacket` that is
+     * not a particle - the reason goes into `$note` so the report says why instead of claiming the
+     * class is unknown.
      *
+     * @param string|null $note set when the packet is recognised but cannot be forwarded
      * @return array<string, mixed>|null
      */
-    private function mapPacket(string $uuid, object $packet): ?array
+    private function mapPacket(string $uuid, object $packet, ?string &$note = null): ?array
     {
         if ($packet instanceof \pocketmine\network\mcpe\protocol\TextPacket) {
             $type = self::textTypeName($packet->type);
@@ -672,6 +684,109 @@ final class PmRuntime
                 'z' => $packet->z ?? 0.0,
                 'volume' => $packet->volume ?? 1.0,
                 'pitch' => $packet->pitch ?? 1.0,
+            ]);
+        }
+
+        //`LevelEventPacket` carries two unrelated families under one class, told apart by the id.
+        //Particles travel as names, never as ids: `ADD_PARTICLE_MASK | id` is a protocol number,
+        //and both sides keep their own name table for it (`ParticleNames`, Nukkit's `Particle`).
+        //The extra int is part of the particle (a colour for dust, a scale for critical), so it
+        //travels untouched either way.
+        if ($packet instanceof \pocketmine\network\mcpe\protocol\LevelEventPacket) {
+            $eventId = $packet->eventId;
+            $mask = \pocketmine\network\mcpe\protocol\types\LevelEvent::ADD_PARTICLE_MASK;
+
+            if (($eventId & $mask) === $mask) {
+                $id = $eventId & ~$mask;
+                $name = ParticleNames::of($id);
+                if ($name === null) {
+                    $note = 'particle id ' . $id . ' has no name in PocketMine\'s table';
+                    return null;
+                }
+                if ($packet->position === null) {
+                    $note = 'particle without a position';
+                    return null;
+                }
+                return Protocol::packetOp($uuid, 'LevelEventPacket', [
+                    'particle' => $name,
+                    'data' => $packet->eventData,
+                    'x' => $packet->position->getX(),
+                    'y' => $packet->position->getY(),
+                    'z' => $packet->position->getZ(),
+                ]);
+            }
+
+            //Sound level events are the other family, and here the number *is* the contract: the
+            //id goes on the wire verbatim (Nukkit writes `evid` untouched) and both sides read the
+            //same Bedrock table, so 1000 is "click" on every build for every client. That is the
+            //opposite of a particle id (remapped per protocol version) and of a block state id (an
+            //internal counter), which is why this one crosses as an int while those do not.
+            if (self::isSoundEvent($eventId)) {
+                if ($packet->position === null) {
+                    $note = 'sound event ' . $eventId . ' without a position';
+                    return null;
+                }
+                return Protocol::packetOp($uuid, 'LevelEventPacket', [
+                    'event' => $eventId,
+                    'data' => $packet->eventData,
+                    'x' => $packet->position->getX(),
+                    'y' => $packet->position->getY(),
+                    'z' => $packet->position->getZ(),
+                ]);
+            }
+
+            //Everything left: the block-break and block-punch particles (a network block state id,
+            //a runtime id the bridge has no table for), the dragon-egg teleport, weather. Recognised
+            //and honestly refused, because there is no correct packet to stand in for them.
+            $note = 'event ' . $eventId
+                . ' is neither a particle bit nor a sound (block-break events carry a block state id)';
+            return null;
+        }
+
+        //The other sound shape, and the one every built-in PocketMine sound class uses: a name the
+        //client resolves from its own table. Unlike level-event ids these *are* renumbered across
+        //builds (Nukkit's table has 608 entries, PocketMine's 571), so the name is the only thing
+        //that survives the crossing intact. Nukkit's `encode()` already picks name-or-id depending
+        //on the client's protocol, so nothing else needs translating here.
+        if ($packet instanceof \pocketmine\network\mcpe\protocol\LevelSoundEventPacket) {
+            $sound = $packet->sound ?? '';
+            if ($sound === '' || $packet->position === null) {
+                $note = 'level sound without a name or a position';
+                return null;
+            }
+            $fire = $packet->firePosition;
+            return Protocol::packetOp($uuid, 'LevelSoundEventPacket', [
+                'sound' => $sound,
+                'x' => $packet->position->getX(),
+                'y' => $packet->position->getY(),
+                'z' => $packet->position->getZ(),
+                'extraData' => $packet->extraData ?? -1,
+                'entityType' => $packet->entityType ?? ':',
+                'isBabyMob' => $packet->isBabyMob ?? false,
+                'disableRelativeVolume' => $packet->disableRelativeVolume ?? false,
+                'actorUniqueId' => $packet->actorUniqueId ?? -1,
+                'fireX' => $fire?->getX(),
+                'fireY' => $fire?->getY(),
+                'fireZ' => $fire?->getZ(),
+            ]);
+        }
+
+        //The other shape: a named effect the client resolves itself (`minecraft:villager_happy`).
+        //The name is the plugin's, so it is forwarded verbatim - inventing a prefix would turn a
+        //typo into a different particle instead of into a visible nothing.
+        if ($packet instanceof \pocketmine\network\mcpe\protocol\SpawnParticleEffectPacket) {
+            $name = $packet->particleName ?? '';
+            if ($name === '' || $packet->position === null) {
+                $note = 'named particle without a name or a position';
+                return null;
+            }
+            return Protocol::packetOp($uuid, 'SpawnParticleEffectPacket', [
+                'particleName' => $name,
+                'x' => $packet->position->getX(),
+                'y' => $packet->position->getY(),
+                'z' => $packet->position->getZ(),
+                'actorUniqueId' => $packet->actorUniqueId ?? -1,
+                'molang' => $packet->molangVariablesJson ?? null,
             ]);
         }
 
@@ -828,6 +943,22 @@ final class PmRuntime
     ): array {
         $item = $session->getTypeConverter()->netItemStackToCore($wrapper->getItemStack());
         return \pocketmine\mukkit\BridgePlayerInventory::tupleFor($slot, $item);
+    }
+
+    /**
+     * The sound half of `LevelEventPacket`.
+     *
+     * Bedrock splits that id space by meaning: `1xxx` is sounds, `2xxx` is particles (routed by
+     * name above, when they carry the particle bit), `3xxx` is weather plus the cauldron and
+     * redstone sounds, and `36xx` is block-break progress.
+     *
+     * `3xxx` is included because its cauldron and redstone entries really are sounds; `3600` and
+     * up is not, because a break-progress event carries a network block state id — the one kind of
+     * number this bridge provably cannot translate.
+     */
+    private static function isSoundEvent(int $id): bool
+    {
+        return ($id >= 1000 && $id < 2000) || ($id >= 3500 && $id < 3600);
     }
 
     /**

@@ -26,7 +26,9 @@
 
 | 能力 | 调用点 | 搬运方式 |
 |---|---|---|
-| 发消息 / 标题 / 计分板 / 音效 | `NetworkSession::sendDataPacket()` | 包对象 → `packet` op → Nukkit 包（白名单 9 种） |
+| 发消息 / 标题 / 计分板 | `NetworkSession::sendDataPacket()` | 包对象 → `packet` op → Nukkit 包（白名单 12 种） |
+| 音效 | `World::addSound()` / `Sound::encode()` | 两条形状各按其规则：level event 音效走**协议 id**（`event` 字段，不重映射），`LevelSoundEventPacket` 走**名字**（适配器用 `getSoundName()` 反查 id）。PM5 一条 `PlaySoundPacket` 都不产，那条白名单项只在插件自己造包时出现 |
+| 粒子 | `World::addParticle()` / `Player::getNetworkSession()` + `LevelEventPacket` / `SpawnParticleEffectPacket` | 同样是 `packet` op：粒子按**名字**过桥，id 由适配器用 Nukkit 自己的表解析，并按收件人的协议版本重映射；世界广播由 fork 的 `BridgeWorld` 直接投进每个玩家的 outbox（镜像世界不 tick，原来的区块缓冲永不冲出） |
 | 表单 | `Player::sendForm()` / `Player::onFormSubmit()` | `ModalFormRequestPacket` 出去，`ModalFormResponsePacket` 被拦下来变成 `form.response` 入站项（id 由桥发，见 `docs/design/protocol.md`） |
 | 玩家状态读写 | `Player::teleport()` / `setHealth()` / `setGamemode()` / `setAllowFlight()` / `setFlying()` / `setNameTag()` / `setScoreTag()` / `setScale()` / `setInvisible()` / `getXpManager()` / `getHungerManager()` / `getEffects()` / `getInventory()->getHeldItemIndex()` | `player.state` op，双向、按字段 last-writer-wins（10 Hz 轮询；效果持续时间按整秒比较；手持槽只是索引，不进背包 op；飞行是 `allowFlight` + `flying` 两个位，落点是 `AdventureSettings`；元数据四项落 `setDataProperty` / 数据标志） |
 | 玩家背包 | `PlayerInventory` / `ArmorInventory` / `PlayerOffHandInventory` | `player.inventory` op，双向；槽位 0–40，扁平命名空间 id + 数量 + 耐久 meta + NBT 字节 |

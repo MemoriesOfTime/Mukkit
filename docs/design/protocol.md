@@ -99,7 +99,7 @@ PHP  ── ready{loaded, rejected, broadcasts, commands, mirror, events[]} ─�
 
 | `o` | 字段 | 状态 |
 |---|---|---|
-| `packet` | `to` 玩家 uuid 或 `"*"`，`cls` 包类名，`f` 字段表 | 已实现，9 种包（见下） |
+| `packet` | `to` 玩家 uuid 或 `"*"`，`cls` 包类名，`f` 字段表 | 已实现，12 种包（见下） |
 | `log` | `level`，`msg`（`debug` 只在 Nukkit 的日志级别提到 DEBUG 时才打印） | 已实现 |
 | `block` | `world`，`b`：`[[x, y, z, id, meta], ...]` | 已实现（宿主 → 适配器） |
 | `player.state` | `to` 玩家 uuid，`s` 字段表 | 已实现（双向往返） |
@@ -127,6 +127,9 @@ PHP  ── ready{loaded, rejected, broadcasts, commands, mirror, events[]} ─�
 是各自的实现细节 —— PM 的 `TYPE_SET_TITLE` 是 2、Nukkit 的 `TYPE_TITLE` 也是 2，但
 `DisplaySlot` 在 Nukkit 是枚举而 PM 传的是 `"sidebar"` 这样的字符串，靠数字对不上。
 
+唯一的例外是 `LevelEventPacket` 的音效 id：那不是实现细节，而是协议本身（同一个数字在两边
+指同一件事，换掉的只是常量名）。完整理由在[音效](#音效)一节。
+
 ### packet 白名单
 
 | `cls` | `f` 字段 | 备注 |
@@ -137,6 +140,9 @@ PHP  ── ready{loaded, rejected, broadcasts, commands, mirror, events[]} ─�
 | `ClientboundCloseFormPacket` | 无 | 让客户端关掉当前表单；两边都是空载荷，`Player::closeAllForms()` 用它 |
 | `ToastRequestPacket` | `title`、`body` | Nukkit 侧字段叫 `content` |
 | `PlaySoundPacket` | `soundName`、`x`、`y`、`z`、`volume`、`pitch` | 坐标是**浮点**；Nukkit 的字段是整块坐标（编码时 `<<3`），映射时向下取整，与 Nukkit 自己的 `Level::addSound()` 一致 |
+| `LevelEventPacket` | 形状一：`particle`（粒子**名**）、`data`、`x`、`y`、`z`；形状二：`event`（音效**事件号**）、`data`、`x`、`y`、`z` | 同一个类装两族东西，按 `eventId` 的最高位分。粒子位（`ADD_PARTICLE_MASK \| id`）走名字：宿主从 `ParticleIds` 反查、适配器用 `Particle::getParticleIdByName()` 解析；音效走数字，理由见"音效"。两种形状的 `data` 都是载荷自己的整数（dust 的颜色、音效的音高） |
+| `LevelSoundEventPacket` | `sound`（音效**名**）、`x`、`y`、`z`、`extraData`、`entityType`、`isBabyMob`、`disableRelativeVolume`、`actorUniqueId`、`fireX`/`fireY`/`fireZ` | 名字由适配器用 Nukkit 自己的 `getSoundName()` 反查表换回 id；`extraData` 的含义看具体音效（`note` 是 `(乐器 << 8) \| 音高`），桥不解释。`fireX/Y/Z` 三缺一即无发射点 |
+| `SpawnParticleEffectPacket` | `particleName`、`x`、`y`、`z`、`actorUniqueId`、`molang` | 名字是客户端查表用的字符串，原样转发；`dimensionId` 不传 —— 它属于收件人，见"粒子" |
 | `SetDisplayObjectivePacket` | `displaySlot`（`list`/`sidebar`/`belowname`）、`objectiveName`、`displayName`、`criteriaName`、`sortOrder`（`0`=升序） | Nukkit 侧是 `DisplaySlot` / `SortOrder` 枚举 |
 | `SetScorePacket` | `type`（`change`/`remove`）、`entries[]`：`scoreboardId`、`objectiveName`、`score`、`type`（`player`/`entity`/`fake_player`）、`actorUniqueId`、`customName` | 计分板只有 `SetDisplayObjective` 是画不出内容的，所以这一条与下一条一起进白名单 |
 | `RemoveObjectivePacket` | `objectiveName` | |
@@ -144,6 +150,72 @@ PHP  ── ready{loaded, rejected, broadcasts, commands, mirror, events[]} ─�
 
 白名单之外的包：宿主按类名计数并**每个类名只报一次** `packet.unsupported` 日志，
 绝不猜一个"差不多的包"顶上。判据是"宁可什么都不显示，也不要显示错的东西"。
+
+**类在白名单里、内容表达不了的时候**，日志会带上原因而不是说"这个类不认识"：
+
+```
+packet.unsupported: LevelEventPacket cannot be forwarded: event 2001 is neither a particle bit
+                    nor a sound (block-break events carry a block state id); dropped
+```
+
+`LevelEventPacket` 是唯一会走到这条路上的类：同一个类既能是粒子，也能是音效、方块破坏粒子
+（载荷是**网络方块状态 id**，而桥的方块空间是 legacy id + meta，两张表对不上）、龙蛋传送。
+两族都接之后，剩下的（`2xxx` 的破坏/撞击粒子、`36xx` 的破坏进度、天气）仍在这里被如实拒绝一次。
+音效名对不上时是另一条日志：`unknown sound name: 'dash_ready'`。
+
+### 粒子
+
+两个包，一个意思：客户端画个东西在那个坐标上。
+
+- **内置粒子**是 `LevelEventPacket`，`evid = ADD_PARTICLE_MASK | id`，加一个 `data` 整数。
+  `id` 是协议号，桥不传数字 —— 宿主用 [ParticleNames](../../pm-host/src/ParticleNames.php)
+  从 PocketMine 自己的 `ParticleIds` 常量反查名字（`FLAME` → `flame`），适配器用 Nukkit 的
+  `Particle::getParticleIdByName()` 换回 id。两张表都跟着协议走，名字对不上时适配器报一次并
+  丢弃，不猜一个相近的 id。
+- **命名粒子效果**是 `SpawnParticleEffectPacket`，名字（`minecraft:villager_happy`）由客户端
+  自己查表，所以原样转发，桥不校验也不补前缀 —— 拼错应该是"什么都不显示"，不是"显示了别的"。
+
+**粒子 id 是收件人的**，不是发送者的。Nukkit 的 `Particle::mvEncode()` 会按协议版本重映射
+一小撮 id，并且对网易客户端把某个 id 之后的全部 +1。所以适配器在**发给每个玩家之前**用
+`Particle::getMultiversionId(player.getGameVersion(), id)` 重算一次；直接把当前版本的 id 发出去，
+在旧客户端或网易客户端上画出来的是**另一个粒子**，不是不画。
+
+**维度同理**：`SpawnParticleEffectPacket` 带 `dimensionId`，客户端会丢掉"不属于当前维度"的
+效果。PocketMine 的包里是插件填的值（默认主世界），适配器按收件人所在地形改写。
+
+**世界广播走的是 fetch 而不是 push**：PM5 的 `World::addParticle()` 不碰会话，它把包按区块
+排进 `$packetBuffersByChunk`，等 `World::tick()` 冲出去 —— 而镜像世界从不 tick。fork 里的
+`BridgeWorld` 因此把"谁是观众"答成"这个世界里的所有桥接玩家"，并把广播直接投进会话 outbox。
+显式收件人形式（`$world->addParticle($pos, $p, $players)`）走的是另一条上游路径
+（`NetworkBroadcastUtils` → 会话的 `PacketBroadcaster`），那条路上原来是**空实现**，
+所以"发给一个人"此前是静默失败。两条都在 `run-m5.sh` 里有判据。
+
+### 音效
+
+又是两个包，但这次两条规则**相反**，而搞反了不会报错，只会听错。
+
+**`LevelEventPacket` 走数字。** 一个 level event 音效（`1xxx`、`35xx`）的 id 就是线上值：
+客户端照这个号查表，Nukkit 的 `encode()` 把 `evid` 原样写出去，两边读的是同一张 Bedrock 表，
+所以 `1000` 在任何构建上都是"click"。因此 `event` 以整数过桥，适配器不做任何重映射。
+
+这是"常量不传数字"那条规矩的**唯一例外**，值得说清为什么它不冲突：不传数字的理由是
+那些数字是**实现细节**——方块状态 id 是内部计数器，粒子 id 会被按协议版本重映射。而 level
+event 的 id 是**协议本身**，它不变，换掉的只是两侧常量叫什么名字（PM 的 `SOUND_POP` 和
+Nukkit 的 `EVENT_SOUND_ITEM_DROP` 都是 1030，名字不同、线上一模一样）。按名字过桥反而要
+维护一张两侧命名不一致的对照表，那才是引入风险。
+
+**`LevelSoundEventPacket` 走名字。** 这一类是真的会随构建变：PM 的表 571 条，这个 Nukkit
+构建 608 条，同一个声音在两边的 id 不同。所以只有字符串能安全过桥，适配器用 Nukkit 自己的
+`getSoundName()` 建一张 `名字 → id` 的反查表（反射遍历 `SOUND_*` 常量，不硬编码），再交给
+Nukkit 的 `encode()` 按客户端协议决定写名字还是写旧编号。
+
+覆盖度：PM 的 571 个名字里有 **564 个**这个 Nukkit 构建认得。剩下 7 个（`dash_ready`、
+`lt.reaction.*`、`spawn.baby`、`step_sand`）是教育版与小版本残留，适配器报一次
+`unknown sound name` 并丢弃 —— 不换成相近的音效，因为"响了别的声音"比"不响"更难查。
+
+**`addSound()` 用的是哪条路**：PM5 的 `Sound::encode()` 一个 `PlaySoundPacket` 都不产，
+全部返回上面两个包；`World::addSound()` 的投递走的是和粒子同一个世界广播（`BridgeWorld`），
+所以音效和粒子是同一批投递修复的受益者，不需要额外改动。
 
 ### 表单（显示 + 回答）
 
