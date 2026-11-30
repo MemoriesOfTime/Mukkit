@@ -72,6 +72,57 @@ public final class PlayerStateCheck {
         Map<String, Object> switched = PlayerStateMirror.diff(base, state(0.5, 64.0, 0.5, 0.0, 0.0, 20.0, 20, "creative"));
         check("a gamemode change travels on its own", switched.keySet().equals(java.util.Set.of("gamemode")));
 
+        // ---------------------------------------------------------------- flight
+        // Two bits, not one. A lobby grants `allowFlight` and the client toggles `flying`; a
+        // minigame sets `flying` itself. If they travelled as one flag, every lobby would take
+        // off and every minigame would grant flight to players who should be standing.
+        Map<String, Object> grounded = state(0.5, 64.0, 0.5, 0.0, 0.0, 20.0, 20, "survival");
+        grounded.put("allowFlight", false);
+        grounded.put("flying", false);
+
+        Map<String, Object> allowed = with(grounded, "allowFlight", true);
+        check("granting flight travels as its own bit",
+                PlayerStateMirror.diff(grounded, allowed).keySet().equals(java.util.Set.of("allowFlight")));
+        check("and does not report the player as airborne",
+                !PlayerStateMirror.diff(grounded, allowed).containsKey("flying"));
+        check("starting to fly travels as its own bit",
+                PlayerStateMirror.diff(grounded, with(grounded, "flying", true))
+                        .keySet().equals(java.util.Set.of("flying")));
+        check("the same flight state is not a change",
+                PlayerStateMirror.diff(allowed, with(allowed, "allowFlight", true)).isEmpty());
+        check("landing is a change too",
+                PlayerStateMirror.diff(with(grounded, "flying", true), grounded)
+                        .keySet().equals(java.util.Set.of("flying")));
+
+        // ---------------------------------------------------------------- metadata
+        // Four fields the client draws and nothing else carries. One at a time: a rename must not
+        // ship the scale, and becoming invisible must not restate the name.
+        Map<String, Object> plain = state(0.5, 64.0, 0.5, 0.0, 0.0, 20.0, 20, "survival");
+        plain.put("nameTag", "Steve");
+        plain.put("scoreTag", "");
+        plain.put("scale", 1.0);
+        plain.put("invisible", false);
+
+        check("a rename travels alone",
+                PlayerStateMirror.diff(plain, with(plain, "nameTag", "Ranked"))
+                        .keySet().equals(java.util.Set.of("nameTag")));
+        check("a score tag travels alone",
+                PlayerStateMirror.diff(plain, with(plain, "scoreTag", "lvl-7"))
+                        .keySet().equals(java.util.Set.of("scoreTag")));
+        check("clearing a score tag is a change too",
+                PlayerStateMirror.diff(with(plain, "scoreTag", "lvl-7"), plain)
+                        .keySet().equals(java.util.Set.of("scoreTag")));
+        check("a scale travels alone",
+                PlayerStateMirror.diff(plain, with(plain, "scale", 2.0))
+                        .keySet().equals(java.util.Set.of("scale")));
+        check("sub-thousandth scale jitter is not a change",
+                PlayerStateMirror.diff(plain, with(plain, "scale", 1.0005)).isEmpty());
+        check("becoming invisible travels alone",
+                PlayerStateMirror.diff(plain, with(plain, "invisible", true))
+                        .keySet().equals(java.util.Set.of("invisible")));
+        check("the same metadata is not a change",
+                PlayerStateMirror.diff(plain, with(plain, "invisible", false)).isEmpty());
+
         // ---------------------------------------------------------------- hotbar selection
         Map<String, Object> hotbar = state(0.5, 64.0, 0.5, 0.0, 0.0, 20.0, 20, "survival");
         hotbar.put("heldSlot", 5);

@@ -71,7 +71,12 @@
 |---|---|---|
 | 容器 GUI（桥内已通） | 箱子商店、菜单、抽奖 | `ContainerOpen` / 内容 / 事务已接；真机待验 |
 | 死亡与重生 | 小游戏、PVP、经济惩罚 | 通知层已做（`player.death`）；接管掉落尾部仍是产品决定 |
-| 出生点 / 难度 / 玩家名牌 / 飞行 | 大厅、传送、社交 | 都是单字段，成本低 |
+| 粒子 / `LevelEvent` | 技能特效、破坏反馈 | 白名单加两种包即可，`World::addParticle()` 立刻可用 |
+| 实体生成 / 掉落回写 | 宠物、技能、奖励掉落 | 需要一张 PM→Nukkit 的类型表与生成语义，不是镜像 |
+
+已做完的：出生点、难度、飞行（`allowFlight` + `flying`）、元数据（玩家与实体的名牌 / 分数标签 /
+缩放 / 隐身）——桥内双向，判据在 `run-m5.sh`、`run-player-state.sh`、`run-entities.sh`，真机未验。
+玩家**自己的**重生点（床/个人点）与 tab 列表的 `displayName` 仍留在 Nukkit 侧。
 
 - 判据：目标插件清单的通过率上升，每一条都有真机日志或截图证据
 - 不做：仍然按 [`events.md`](../design/events.md) 的 A/B 两档，`block.place` / `player.move` /

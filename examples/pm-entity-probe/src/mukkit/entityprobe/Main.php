@@ -32,6 +32,8 @@ final class Main extends PluginBase
         'e-hurt' => ['Set the first entity health', '/e-hurt <amount>'],
         'e-move' => ['Teleport the first entity', '/e-move <x> <y> <z>'],
         'e-name' => ['Set the first entity name tag', '/e-name <name>'],
+        'e-scale' => ['Scale the first entity', '/e-scale <factor>'],
+        'e-invis' => ['Make the first entity invisible or visible', '/e-invis <on|off>'],
         'e-effect' => ['Add a potion effect to the first entity', '/e-effect <id> <ticks> [amplifier]'],
         'e-cleareffects' => ['Remove all effects from the first entity', '/e-cleareffects'],
     ];
@@ -83,7 +85,7 @@ final class Main extends PluginBase
                             ksort($effects);
                         }
                         $sender->sendMessage(sprintf(
-                            'e-report count=%d type=%s x=%.2f y=%.2f z=%.2f hp=%s name=%s effects=%s',
+                            'e-report count=%d type=%s x=%.2f y=%.2f z=%.2f hp=%s name=%s effects=%s scale=%.2f invis=%s',
                             count($entities),
                             $first::getNetworkTypeId(),
                             $location->x,
@@ -91,7 +93,9 @@ final class Main extends PluginBase
                             $location->z,
                             $first instanceof Living ? sprintf('%.2f', $first->getHealth()) : 'n/a',
                             $first->getNameTag() === '' ? '-' : '"' . $first->getNameTag() . '"',
-                            $effects === [] ? 'none' : implode(',', $effects)
+                            $effects === [] ? 'none' : implode(',', $effects),
+                            $first->getScale(),
+                            $first->isInvisible() ? 'yes' : 'no'
                         ));
                         return true;
                     }
@@ -141,6 +145,33 @@ final class Main extends PluginBase
                         //An empty argument clears the name; the bridge has to carry that too.
                         $first->setNameTag($args[0]);
                         $sender->sendMessage(sprintf('e-name done name="%s"', $first->getNameTag()));
+                        return true;
+                    }
+
+                    if ($label === 'e-scale') {
+                        if (count($args) < 1) {
+                            $sender->sendMessage('usage: ' . $this->getUsage());
+                            return true;
+                        }
+                        //Upstream throws on `<= 0`; the probe reports instead of swallowing so the
+                        //test can tell "refused" from "applied".
+                        try {
+                            $first->setScale((float) $args[0]);
+                        } catch (\InvalidArgumentException $e) {
+                            $sender->sendMessage('e-scale: ' . $e->getMessage());
+                            return true;
+                        }
+                        $sender->sendMessage(sprintf('e-scale done scale=%.2f', $first->getScale()));
+                        return true;
+                    }
+
+                    if ($label === 'e-invis') {
+                        if (count($args) < 1 || ($args[0] !== 'on' && $args[0] !== 'off')) {
+                            $sender->sendMessage('usage: ' . $this->getUsage());
+                            return true;
+                        }
+                        $first->setInvisible($args[0] === 'on');
+                        $sender->sendMessage(sprintf('e-invis %s done', $args[0]));
                         return true;
                     }
 

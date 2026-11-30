@@ -39,6 +39,9 @@ final class EntityMirror {
     /** One second, like the clock: entity positions are snapshots, not a physics feed. */
     private static final int INTERVAL = Math.max(1, Integer.getInteger("mukkit.entityInterval", 20));
 
+    /** A thousandth of a scale is below what either client draws. */
+    private static final double SCALE_EPSILON = 0.001;
+
     private final Server server;
     private final Queue<Map<String, Object>> inbound;
     private final java.util.function.BooleanSupplier enabled;
@@ -146,6 +149,20 @@ final class EntityMirror {
                 if (extra.get("name") instanceof String name) {
                     entity.setNameTag(name);
                 }
+                if (extra.get("scale") instanceof Number scale) {
+                    double value = scale.doubleValue();
+                    // Upstream rejects `<= 0` by throwing. A frame that says so is a bug on the
+                    // host side; report it and keep the size rather than take the tick down.
+                    if (!(value > 0.0) || !Double.isFinite(value)) {
+                        report("scale " + scale + " must be greater than 0");
+                    } else if (Math.abs(entity.getScale() - value) > SCALE_EPSILON) {
+                        entity.setScale((float) value);
+                    }
+                }
+                if (extra.get("invisible") instanceof Boolean invisible
+                        && entity.getDataFlag(Entity.DATA_FLAG_INVISIBLE, Entity.DATA_TYPE_BYTE) != invisible) {
+                    entity.setDataFlag(Entity.DATA_FLAG_INVISIBLE, Entity.DATA_TYPE_BYTE, invisible);
+                }
                 if (extra.get("effects") instanceof List<?> effects && entity instanceof EntityLiving living) {
                     for (String gap : EffectState.apply(living, effects)) {
                         System.out.println("[mukkit] entity.state: " + gap);
@@ -183,6 +200,15 @@ final class EntityMirror {
         Map<String, Object> extra = new LinkedHashMap<>(4);
         if (!entity.getNameTag().isEmpty()) {
             extra.put("name", entity.getNameTag());
+        }
+        // Only non-defaults travel: the snapshot is complete, so an absent `scale` means 1 and an
+        // absent `invisible` means false. Sending `scale: 1.0` for every cow would wake the
+        // fingerprint on every tick for no reason.
+        if (Math.abs(entity.getScale() - 1.0f) > SCALE_EPSILON) {
+            extra.put("scale", round(entity.getScale()));
+        }
+        if (entity.getDataFlag(Entity.DATA_FLAG_INVISIBLE, Entity.DATA_TYPE_BYTE)) {
+            extra.put("invisible", true);
         }
         if (entity instanceof EntityItem itemEntity) {
             Item dropped = droppedItem(itemEntity);

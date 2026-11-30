@@ -28,6 +28,8 @@ final class Main extends PluginBase
             'm5stop' => ['Stop the world clock', '/m5stop'],
             'm5start' => ['Start the world clock', '/m5start'],
             'm5clock' => ['Report the world clock', '/m5clock'],
+            'm5spawn' => ['Move the world spawn', '/m5spawn <x> <y> <z>'],
+            'm5diff' => ['Set the world difficulty', '/m5diff <0-3>'],
             'm5worlds' => ['Report the worlds the manager knows', '/m5worlds'],
         ];
         foreach ($definitions as $name => [$description, $usage]) {
@@ -72,11 +74,48 @@ final class Main extends PluginBase
                     }
 
                     if ($label === 'm5clock') {
+                        $spawn = $world->getSpawnLocation();
                         $sender->sendMessage(sprintf(
-                            'm5clock time=%d stopped=%s',
+                            'm5clock time=%d stopped=%s spawn=%.2f,%.2f,%.2f difficulty=%d',
                             $world->getTime(),
-                            $world->stopTime ? 'yes' : 'no'
+                            $world->stopTime ? 'yes' : 'no',
+                            $spawn->x,
+                            $spawn->y,
+                            $spawn->z,
+                            $world->getDifficulty()
                         ));
+                        return true;
+                    }
+
+                    if ($label === 'm5spawn') {
+                        if (count($args) < 3) {
+                            $sender->sendMessage('usage: ' . $this->getUsage());
+                            return true;
+                        }
+                        //Ordinary API: what a lobby plugin calls to move where players respawn.
+                        $world->setSpawnLocation(new \pocketmine\math\Vector3(
+                            (float) $args[0],
+                            (float) $args[1],
+                            (float) $args[2]
+                        ));
+                        $sender->sendMessage(sprintf('m5spawn %s,%s,%s done', $args[0], $args[1], $args[2]));
+                        return true;
+                    }
+
+                    if ($label === 'm5diff') {
+                        if (count($args) < 1) {
+                            $sender->sendMessage('usage: ' . $this->getUsage());
+                            return true;
+                        }
+                        try {
+                            $world->setDifficulty((int) $args[0]);
+                        } catch (\InvalidArgumentException $e) {
+                            //Upstream validates 0-3 and throws; the probe reports rather than
+                            //swallowing, so the test can tell "refused" from "applied".
+                            $sender->sendMessage('m5diff: ' . $e->getMessage());
+                            return true;
+                        }
+                        $sender->sendMessage('m5diff ' . (int) $args[0] . ' done');
                         return true;
                     }
 

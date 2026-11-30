@@ -118,6 +118,19 @@ C3 的重点是**回弹**：服务端拒绝了，客户端不能自己留在"已
 T5 的重点是**绑定**：如果日志里出现的是 `opened (... slots)` 而不是 `bound to the block entity`，
 说明窗口开在了替身上，箱子里的东西会和客户端显示的分叉。
 
+## 状态追加（需要真客户端）
+
+飞行、世界出生点、难度是桥内已通、真机未验的三项；它们都只改"服务端已经认了、客户端跟着画"
+的状态，所以失败的典型表现是**服务端对、客户端不动**。
+
+| # | 做什么 | 期望 | 失败时先看 |
+|---|---|---|---|
+| S1 | `/st-fly allow on`，双击跳跃；再 `/st-fly flying on`；最后 `/st-fly allow off` | 第一次能起飞；第二次直接悬空；第三次落地且再双击不起来 | `player.state` 的 `allowFlight` / `flying`、`AdventureSettings` 的 abilities 包 |
+| S2 | `/m5spawn 100 70 -20`，然后 `/kill` 等重生（或退出重进） | 重生点在新坐标；`m5clock` 的 `spawn=` 与客户端一致 | `world.state.spawn`、join 帧的 `spawn` |
+| S3 | `/m5diff 0`，再看 `/difficulty` 和另一个世界的玩家 | 服务端难度变 peaceful；**所有**世界在 PM 侧都变成 0（Nukkit 只有一个难度） | `world.state.difficulty`、`packet.unsupported` 里有没有 `SetDifficultyPacket` |
+| S4 | `/st-name §6Ranked`、`/st-score coins 42`、`/st-scale 0.5`、`/st-invis on` | 头顶名字变金色；名字下面多一行；自己变矮；自己从别人屏幕消失（换个号看） | `player.state` 的四个字段、`SetEntityDataPacket` 有没有被丢掉 |
+| S5 | 对一只怪 `/e-name Boss`、`/e-scale 2`、`/e-invis on` | 怪的名字、体型、隐身都变；走远再回来仍然对 | `entity.sync` 的 extras、`entity.state` 的 `scale`/`invisible` |
+
 ## 判据
 
 - **过 10 条**：达到通过门槛，扩面继续

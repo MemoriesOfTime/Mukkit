@@ -54,18 +54,20 @@ on a real client.
 | Event surface | ✅ verified in-bridge | 19 wire names: 5 notifications + 14 decision-type (hold → await verdict → replay) |
 | Outbound packet mapping | ✅ verified in-bridge | 9 packet kinds: message, title, form, scoreboard, sound; disconnect goes through `Player.close()` separately |
 | Forms | ✅ verified in-bridge | `sendForm()` displays; responses land in `handleResponse()` |
-| Player state / inventory | ✅ verified in-bridge | Position, health, gamemode, XP, hunger, effects, slots 0–40 both ways |
-| World mirror | ✅ verified in-bridge | Chunk subscription, block reads/writes, multi-world, world clock; long-run drift not verified |
-| Entities | ✅ partial | Types present in PM5 become real entities; types missing from PM5 are rejected with `entity.unsupported` |
+| Player state / inventory | ✅ verified in-bridge | Position, health, gamemode, flight, name tag, score tag, scale, invisibility, XP, hunger, effects, slots 0–40 both ways |
+| World mirror | ✅ verified in-bridge | Chunk subscription, block reads/writes, multi-world, clock, spawn and difficulty; long-run drift not verified |
+| Entities | ✅ partial | Types present in PM5 become real entities with position, health, name tag, scale, invisibility and effects; types missing from PM5 are rejected with `entity.unsupported` |
 | Containers / block entities | ✅ verified in-bridge | Windows, transactions, `getTile()` for chests/signs/furnaces; on-device pending |
 | Commands / permissions / kick | ✅ verified in-bridge | Player commands go into PM's `CommandMap`, OP and `default: op` cross the bridge, `kick()` really disconnects |
 | Real plugins | ✅ loadable | The Docker real-plugin suite loads 7 Poggit plugins; 2 of them need a PHP build with threads |
 | On-device (L4) | 🟡 8/12 | NetEase dev client; failures cluster around virtual container windows and cases not yet run |
 | Long run / backpressure | ⬜ untested | 2 hours / 20 players / world tour; state self-healing after host restart |
 
-**Boundaries**: no weather (PM5 has no API); no entity inventory/equipment or AI; `block.place`,
-`player.move`, damage replay and similar are deliberately not bridged; blocks travel as legacy id + meta,
-so some modern states collapse. The full list and rationale are in
+**Boundaries**: no weather (PM5 has no API); no entity inventory/equipment or AI; no per-player spawn
+point (bed and lobby points stay on Nukkit's side); the tab-list display name is not mirrored; difficulty
+is one value for the whole server on Nukkit and is reported as such; `block.place`, `player.move`, damage replay and similar are
+deliberately not bridged; blocks travel as legacy id + meta, so some modern states collapse. The full
+list and rationale are in
 [`docs/design/events.md`](docs/design/events.md) and
 [`docs/design/graft-map.md`](docs/design/graft-map.md).
 

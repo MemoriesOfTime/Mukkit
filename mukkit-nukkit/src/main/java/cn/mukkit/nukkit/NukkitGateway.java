@@ -251,6 +251,16 @@ final class NukkitGateway implements Gateway, Listener {
         data.put("yaw", player.getYaw());
         data.put("pitch", player.getPitch());
         data.put("world", player.getLevel() == null ? "" : player.getLevel().getName());
+        // The world's own metadata travels with the join, not with the first world-state poll.
+        // The host creates a world with (0,64,0) / difficulty 1 placeholders, and the world-state
+        // diff would report them back before Nukkit's first poll arrived - overwriting a real
+        // spawn for one tick. Same ordering rule as `op` and `heldSlot`: the frame is the truth
+        // and every plugin runs after it.
+        if (player.getLevel() != null) {
+            var spawn = player.getLevel().getSpawnLocation();
+            data.put("spawn", List.of(spawn.getX(), spawn.getY(), spawn.getZ()));
+        }
+        data.put("difficulty", server.getDifficulty());
         // Operator status has to arrive with the join, not on the next state poll: PocketMine
         // reads its operator list once, in `Player::__construct()`, and `PlayerJoinEvent` fires
         // a moment later. A plugin that checks a `default: op` permission in that event would

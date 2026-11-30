@@ -28,17 +28,17 @@
 |---|---|---|
 | 发消息 / 标题 / 计分板 / 音效 | `NetworkSession::sendDataPacket()` | 包对象 → `packet` op → Nukkit 包（白名单 9 种） |
 | 表单 | `Player::sendForm()` / `Player::onFormSubmit()` | `ModalFormRequestPacket` 出去，`ModalFormResponsePacket` 被拦下来变成 `form.response` 入站项（id 由桥发，见 `docs/design/protocol.md`） |
-| 玩家状态读写 | `Player::teleport()` / `setHealth()` / `setGamemode()` / `getXpManager()` / `getHungerManager()` / `getEffects()` / `getInventory()->getHeldItemIndex()` | `player.state` op，双向、按字段 last-writer-wins（10 Hz 轮询；效果持续时间按整秒比较；手持槽只是索引，不进背包 op） |
+| 玩家状态读写 | `Player::teleport()` / `setHealth()` / `setGamemode()` / `setAllowFlight()` / `setFlying()` / `setNameTag()` / `setScoreTag()` / `setScale()` / `setInvisible()` / `getXpManager()` / `getHungerManager()` / `getEffects()` / `getInventory()->getHeldItemIndex()` | `player.state` op，双向、按字段 last-writer-wins（10 Hz 轮询；效果持续时间按整秒比较；手持槽只是索引，不进背包 op；飞行是 `allowFlight` + `flying` 两个位，落点是 `AdventureSettings`；元数据四项落 `setDataProperty` / 数据标志） |
 | 玩家背包 | `PlayerInventory` / `ArmorInventory` / `PlayerOffHandInventory` | `player.inventory` op，双向；槽位 0–40，扁平命名空间 id + 数量 + 耐久 meta + NBT 字节 |
 | 容器窗口 | `setCurrentWindow()` + `InventoryManager` 的 `ContainerOpen` / `InventoryContent` / `InventorySlot` | `window.open` / `window.content` / `window.slot` / `window.close` / `window.data`；客户端事务以 `inventory.transaction` 回到 PM |
 | 方块实体 | `BlockEntityChest` / `BlockEntitySign` / `BlockEntityFurnace` 等 | `chunk.tiles` + `tile` 帧，双向；`getTile()` 返回真 PM Tile，插件写回真实方块实体；开在真实方块实体上的窗口直接绑定它的库存 |
 | 世界读取 | `World::getBlock()` | 命中本地镜像，不跨进程（随玩家移动补发/撤销区块） |
 | 世界枚举 | `WorldManager::getWorlds()` / `getWorldByName()` / `getDefaultWorld()` | 注册进 manager 但不 tick；默认世界来自 `welcome.defaultWorld` |
 | 方块写入 | `World::setBlock()` | `block` op，tick 末批量提交（legacy id + meta，有损） |
-| 世界时间 | `World::getTime()` / `setTime()` / `stopTime()` | `world.state` op，双向、每秒一次；天气没有 API，不镜像 |
+| 世界时间 / 出生点 / 难度 | `World::getTime()` / `setTime()` / `stopTime()` / `getSpawnLocation()` / `setSpawnLocation()` / `getDifficulty()` / `setDifficulty()` | `world.state` op，双向、每秒一次；难度在 Nukkit 是全服一个，塌缩成一个值（见 `protocol.md`）；天气没有 API，不镜像 |
 | 实体查询 | `World::getEntities()` | 已镜像的区块里，PM 工厂认识的类型建成真实体；其余报 `entity.unsupported` |
 | 实体移动/血量 | `Entity::teleport()` / `Living::setHealth()` | `entity.state` op 回写；Nukkit 的移动由 `entity.sync` 覆盖 |
-| 实体名牌/效果 | `Entity::setNameTag()` / `Living::getEffects()` | `entity.sync` 的 extras 带 `name` / `effects`，双向 |
+| 实体名牌/效果/缩放/隐身 | `Entity::setNameTag()` / `setScale()` / `setInvisible()` / `Living::getEffects()` | `entity.sync` 的 extras 带 `name` / `scale` / `invisible` / `effects`，双向 |
 | 玩家命令 | `PlayerCommandPreprocessEvent` → `command` op → `Server::dispatchCommand($player, …)` | 名字两边都有时 Nukkit 赢；补全与 `/help` 不含 PM 命令 |
 | 权限/OP | `Server::addOp()` / `removeOp()` / `hasPermission(ROOT_OPERATOR)` | `player.join` 的 `op` 与 `player.state` 的 `op`，双向。只过 op 一位：`default: op` 节点跟着它解析，单节点授权不过桥 |
 | 踢人 | `Player::kick()` → `DisconnectPacket` | 宿主转成 `packet` op `DisconnectPacket`（`message`），适配器用 `Player.close()` 关闭而不是投包，且不回发 `player.quit`。反向走原有 `player.quit` |

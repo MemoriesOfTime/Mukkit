@@ -3,6 +3,7 @@ package cn.mukkit.nukkit;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.Position;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -29,6 +30,9 @@ final class WorldStateMirror {
 
     /** A world clock is not a physics simulation; one second is plenty for day/night logic. */
     private static final int INTERVAL = Math.max(1, Integer.getInteger("mukkit.worldInterval", 20));
+
+    /** Sub-millimetre: two coordinate pipelines disagree below this. */
+    private static final double POSITION_EPSILON = 0.001;
 
     private final Server server;
     private final Queue<Map<String, Object>> inbound;
@@ -111,6 +115,27 @@ final class WorldStateMirror {
                 level.startTime();
             }
         }
+        if (state.containsKey("spawn")) {
+            double[] spawn = vector(state.get("spawn"));
+            if (spawn == null) {
+                report("spawn must be [x, y, z]");
+            } else {
+                level.setSpawnLocation(new Position(spawn[0], spawn[1], spawn[2]));
+            }
+        }
+        if (state.containsKey("difficulty")) {
+            int difficulty = (int) number(state.get("difficulty"));
+            // Bedrock's range. Clamping would turn a broken frame into a difficulty nobody asked
+            // for; the host hears about it instead.
+            if (difficulty < 0 || difficulty > 3) {
+                report("difficulty " + state.get("difficulty") + " is outside 0-3");
+            } else {
+                // Nukkit has one difficulty for the whole server, PocketMine one per world. The
+                // collapse is deliberate: writing any world's value sets the server's, and the
+                // next poll reports that value for every world (see protocol.md).
+                server.setDifficulty(difficulty);
+            }
+        }
 
         shadow.put(world, snapshot(level));
     }
@@ -124,20 +149,61 @@ final class WorldStateMirror {
      * travel together is the part that silently breaks, not the two getters.</p>
      */
     static Map<String, Object> diff(Map<String, Object> before, Map<String, Object> after) {
-        Map<String, Object> changed = new LinkedHashMap<>(3);
+        Map<String, Object> changed = new LinkedHashMap<>(5);
         if (number(before.get("time")) != number(after.get("time"))) {
             changed.put("time", after.get("time"));
         }
         if (Boolean.TRUE.equals(before.get("stopped")) != Boolean.TRUE.equals(after.get("stopped"))) {
             changed.put("stopped", after.get("stopped"));
         }
+        if (!sameSpawn(before.get("spawn"), after.get("spawn"))) {
+            changed.put("spawn", after.get("spawn"));
+        }
+        if (number(before.get("difficulty")) != number(after.get("difficulty"))) {
+            changed.put("difficulty", after.get("difficulty"));
+        }
         return changed;
     }
 
+    /**
+     * A spawn is three numbers that belong together: reporting them separately would let a
+     * half-applied frame exist, and a spawn is a place, not three independent settings.
+     */
+    static boolean sameSpawn(Object before, Object after) {
+        double[] left = vector(before);
+        double[] right = vector(after);
+        if (left == null || right == null) {
+            return left == right;
+        }
+        return Math.abs(left[0] - right[0]) <= POSITION_EPSILON
+                && Math.abs(left[1] - right[1]) <= POSITION_EPSILON
+                && Math.abs(left[2] - right[2]) <= POSITION_EPSILON;
+    }
+
+    /** @return double[]|null null when the value is not three numbers */
+    static double[] vector(Object value) {
+        if (!(value instanceof List<?> list) || list.size() != 3) {
+            return null;
+        }
+        double[] out = new double[3];
+        for (int i = 0; i < 3; i++) {
+            if (!(list.get(i) instanceof Number number)) {
+                return null;
+            }
+            out[i] = number.doubleValue();
+        }
+        return out;
+    }
+
     private static Map<String, Object> snapshot(Level level) {
-        Map<String, Object> state = new LinkedHashMap<>(3);
+        Position spawn = level.getSpawnLocation();
+        Map<String, Object> state = new LinkedHashMap<>(5);
         state.put("time", level.getTime());
         state.put("stopped", level.stopTime);
+        state.put("spawn", List.of(spawn.getX(), spawn.getY(), spawn.getZ()));
+        // Server-wide on this side, per-world on the host's. Reported for every world so a
+        // plugin's `getDifficulty()` is not a constant; the collapse is documented in protocol.md.
+        state.put("difficulty", level.getServer().getDifficulty());
         return state;
     }
 

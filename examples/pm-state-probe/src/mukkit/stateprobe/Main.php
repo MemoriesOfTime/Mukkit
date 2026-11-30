@@ -36,6 +36,11 @@ final class Main extends PluginBase implements Listener
         'st-hold' => ['Select a hotbar slot', 'st-hold <0-8>'],
         'st-effect' => ['Add a potion effect', 'st-effect <id> <ticks> [amplifier]'],
         'st-cleareffects' => ['Remove all potion effects', 'st-cleareffects'],
+        'st-fly' => ['Allow flight, or start/stop flying', 'st-fly <allow|flying> <on|off>'],
+        'st-name' => ['Set the name tag above the player', 'st-name <text>'],
+        'st-score' => ['Set the line under the name', 'st-score <text>'],
+        'st-scale' => ['Set the player scale', 'st-scale <factor>'],
+        'st-invis' => ['Make the player invisible or visible', 'st-invis <on|off>'],
         'st-op' => ['Grant or revoke operator status', 'st-op <on|off>'],
         'st-kick' => ['Kick the player', 'st-kick [reason]'],
         'st-report' => ['Report what PocketMine thinks the player state is', 'st-report'],
@@ -203,6 +208,66 @@ final class Main extends PluginBase implements Listener
                             $sender->sendMessage('st-cleareffects done');
                             return true;
 
+                        case 'st-fly':
+                            if (
+                                count($args) < 2
+                                || ($args[0] !== 'allow' && $args[0] !== 'flying')
+                                || ($args[1] !== 'on' && $args[1] !== 'off')
+                            ) {
+                                return $this->usage($sender);
+                            }
+                            //Two ordinary calls, deliberately separate: the bridge must carry
+                            //them as two independent bits. A menu plugin grants `allowFlight`
+                            //and lets the client toggle; a minigame sets `flying` itself.
+                            $value = $args[1] === 'on';
+                            $args[0] === 'allow'
+                                ? $player->setAllowFlight($value)
+                                : $player->setFlying($value);
+                            $sender->sendMessage('st-fly done');
+                            return true;
+
+                        case 'st-name':
+                            if (count($args) < 1) {
+                                return $this->usage($sender);
+                            }
+                            //Ordinary API: what a rank or NPC plugin calls. The client draws this
+                            //above the head, and nothing in this process encodes it.
+                            $player->setNameTag($args[0]);
+                            $sender->sendMessage('st-name done');
+                            return true;
+
+                        case 'st-score':
+                            if (count($args) < 1) {
+                                return $this->usage($sender);
+                            }
+                            //The line under the name - where "money" or "level" usually goes.
+                            $player->setScoreTag($args[0]);
+                            $sender->sendMessage('st-score done');
+                            return true;
+
+                        case 'st-scale':
+                            if (count($args) < 1) {
+                                return $this->usage($sender);
+                            }
+                            //Upstream throws on `<= 0`; reported rather than swallowed so the test
+                            //can tell "refused" from "applied".
+                            try {
+                                $player->setScale((float) $args[0]);
+                            } catch (\InvalidArgumentException $e) {
+                                $sender->sendMessage('st-scale: ' . $e->getMessage());
+                                return true;
+                            }
+                            $sender->sendMessage('st-scale done');
+                            return true;
+
+                        case 'st-invis':
+                            if (count($args) < 1 || ($args[0] !== 'on' && $args[0] !== 'off')) {
+                                return $this->usage($sender);
+                            }
+                            $player->setInvisible($args[0] === 'on');
+                            $sender->sendMessage('st-invis ' . $args[0] . ' done');
+                            return true;
+
                         case 'st-kick':
                             //Ordinary API, same call a ban or anti-cheat plugin makes. The reason
                             //ends up both on the client's disconnect screen and in the quit event.
@@ -237,7 +302,7 @@ final class Main extends PluginBase implements Listener
                             ksort($effects);
                             //One line, because the test asserts on it verbatim.
                             $sender->sendMessage(sprintf(
-                                'st-report x=%.2f y=%.2f z=%.2f yaw=%.2f pitch=%.2f health=%.2f max=%.2f gm=%s held=%d xp=%d:%.2f food=%.2f:%.2f effects=%s op=%s admin=%s',
+                                'st-report x=%.2f y=%.2f z=%.2f yaw=%.2f pitch=%.2f health=%.2f max=%.2f gm=%s held=%d xp=%d:%.2f food=%.2f:%.2f effects=%s op=%s admin=%s fly=%s allow=%s name="%s" score="%s" scale=%.2f invis=%s',
                                 $location->x,
                                 $location->y,
                                 $location->z,
@@ -256,7 +321,17 @@ final class Main extends PluginBase implements Listener
                                 //off; `admin` is this plugin's own node, declared that way in
                                 //plugin.yml. A real plugin checks the second kind.
                                 $player->hasPermission(DefaultPermissions::ROOT_OPERATOR) ? 'true' : 'false',
-                                $player->hasPermission('mukkit.stateprobe.admin') ? 'true' : 'false'
+                                $player->hasPermission('mukkit.stateprobe.admin') ? 'true' : 'false',
+                                //Two bits, reported separately so a test can tell "granted the
+                                //permission" from "in the air right now".
+                                $player->isFlying() ? 'true' : 'false',
+                                $player->getAllowFlight() ? 'true' : 'false',
+                                //Metadata, reported separately: a plugin can change one without
+                                //the others, and the bridge must not batch them.
+                                $player->getNameTag(),
+                                $player->getScoreTag() ?? '',
+                                $player->getScale(),
+                                $player->isInvisible() ? 'yes' : 'no'
                             ));
                             return true;
                     }

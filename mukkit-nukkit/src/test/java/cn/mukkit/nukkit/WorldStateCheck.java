@@ -40,6 +40,28 @@ public final class WorldStateCheck {
         check("integers and doubles compare as numbers",
                 WorldStateMirror.diff(clock(1000L, false), clock(1000.0, false)).isEmpty());
 
+        // ---------------------------------------------------------------- spawn and difficulty
+        Map<String, Object> here = world(1000L, false, 0.5, 64.0, 0.5, 1);
+        Map<String, Object> moved = WorldStateMirror.diff(here, world(1000L, false, 10.5, 70.0, -4.25, 1));
+        check("a spawn move reports the whole spawn", moved.keySet().equals(java.util.Set.of("spawn")));
+        check("and carries all three coordinates", WorldStateMirror.vector(moved.get("spawn"))[2] == -4.25);
+        check("sub-millimetre spawn jitter is not a move",
+                WorldStateMirror.diff(here, world(1000L, false, 0.5005, 64.0, 0.5, 1)).isEmpty());
+        check("the spawn is three numbers, never two",
+                WorldStateMirror.vector(java.util.List.of(1, 2)) == null);
+
+        check("a difficulty change travels alone",
+                WorldStateMirror.diff(here, world(1000L, false, 0.5, 64.0, 0.5, 3))
+                        .keySet().equals(java.util.Set.of("difficulty")));
+
+        // A frame from an older adapter has neither field. "Missing" must not read as "moved to
+        // zero", or every world would jump its spawn on the first tick after an upgrade.
+        check("a frame without the new fields reports nothing",
+                WorldStateMirror.diff(clock(1000L, false), clock(1000L, false)).isEmpty());
+        check("a frame that gains them reports both",
+                WorldStateMirror.diff(clock(1000L, false), world(1000L, false, 0.5, 64.0, 0.5, 1))
+                        .keySet().equals(java.util.Set.of("spawn", "difficulty")));
+
         System.out.println("world-state " + (failures == 0 ? "PASS" : "FAILED")
                 + " (" + checks + " checks)");
         if (failures > 0) {
@@ -49,6 +71,17 @@ public final class WorldStateCheck {
 
     private static Map<String, Object> clock(Number time, boolean stopped) {
         return Map.of("time", time, "stopped", stopped);
+    }
+
+    /** A full world snapshot, in the shape {@code WorldStateMirror.snapshot()} produces. */
+    private static Map<String, Object> world(Number time, boolean stopped,
+                                             double spawnX, double spawnY, double spawnZ, int difficulty) {
+        Map<String, Object> state = new java.util.LinkedHashMap<>();
+        state.put("time", time);
+        state.put("stopped", stopped);
+        state.put("spawn", java.util.List.of(spawnX, spawnY, spawnZ));
+        state.put("difficulty", difficulty);
+        return state;
     }
 
     private static double number(Object value) {

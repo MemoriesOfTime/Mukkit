@@ -1,7 +1,9 @@
 package cn.mukkit.nukkit;
 
+import cn.nukkit.AdventureSettings;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
+import cn.nukkit.entity.Entity;
 import cn.nukkit.level.Location;
 
 import java.util.ArrayList;
@@ -33,6 +35,9 @@ final class PlayerStateMirror {
     private static final double HEALTH_EPSILON = 0.001;
     private static final double PROGRESS_EPSILON = 0.001;
     private static final double HUNGER_EPSILON = 0.001;
+
+    /** A thousandth of a scale is below what either client draws. */
+    private static final double SCALE_EPSILON = 0.001;
 
     /** Effect durations tick every tick; a second is the granularity a plugin can act on. */
     private static final int EFFECT_SECOND_TICKS = 20;
@@ -163,6 +168,68 @@ final class PlayerStateMirror {
             }
         }
 
+        if (state.containsKey("allowFlight") || state.containsKey("flying")) {
+            // Two bits, not one: `allowFlight` is the permission a lobby grants, `flying` is what
+            // the player is doing right now. Revoking the permission must not be reported as
+            // landing, and Nukkit keeps them as separate AdventureSettings flags for that reason.
+            AdventureSettings settings = player.getAdventureSettings();
+            boolean touched = false;
+            if (state.containsKey("allowFlight")) {
+                boolean allow = truth(state.get("allowFlight"));
+                if (settings.get(AdventureSettings.Type.ALLOW_FLIGHT) != allow) {
+                    settings.set(AdventureSettings.Type.ALLOW_FLIGHT, allow);
+                    touched = true;
+                }
+            }
+            if (state.containsKey("flying")) {
+                boolean flying = truth(state.get("flying"));
+                if (settings.get(AdventureSettings.Type.FLYING) != flying) {
+                    settings.set(AdventureSettings.Type.FLYING, flying);
+                    touched = true;
+                }
+            }
+            if (touched) {
+                // One packet for the whole frame: `update()` sends the ability set the client
+                // acts on. Called only when something changed, or a state echo would cost a
+                // packet per poll.
+                settings.update();
+            }
+        }
+
+        // Metadata. Every setter here goes through `setDataProperty` / a data flag, which Nukkit
+        // broadcasts as SetEntityDataPacket to the players that can see this one - the packet the
+        // host cannot map and therefore never carries.
+        if (state.containsKey("nameTag")) {
+            String nameTag = String.valueOf(state.get("nameTag"));
+            if (!nameTag.equals(player.getNameTag())) {
+                player.setNameTag(nameTag);
+            }
+        }
+        if (state.containsKey("scoreTag")) {
+            String scoreTag = String.valueOf(state.get("scoreTag"));
+            String current = player.getScoreTag() == null ? "" : player.getScoreTag();
+            if (!scoreTag.equals(current)) {
+                player.setScoreTag(scoreTag);
+            }
+        }
+        if (state.containsKey("scale")) {
+            double scale = number(state.get("scale"));
+            // Upstream rejects `<= 0` by throwing; a mirror that reports the frame and keeps the
+            // old size is more useful than one where a bad frame takes the tick down.
+            if (!(scale > 0.0) || !Double.isFinite(scale)) {
+                System.out.println("[mukkit] player.state: scale " + state.get("scale")
+                        + " must be greater than 0");
+            } else if (Math.abs(player.getScale() - scale) > SCALE_EPSILON) {
+                player.setScale((float) scale);
+            }
+        }
+        if (state.containsKey("invisible")) {
+            boolean invisible = truth(state.get("invisible"));
+            if (player.getDataFlag(Entity.DATA_FLAG_INVISIBLE, Entity.DATA_TYPE_BYTE) != invisible) {
+                player.setDataFlag(Entity.DATA_FLAG_INVISIBLE, Entity.DATA_TYPE_BYTE, invisible);
+            }
+        }
+
         if (state.containsKey("heldSlot")) {
             Object slotValue = state.get("heldSlot");
             double slotNumber = slotValue instanceof Number n ? n.doubleValue() : Double.NaN;
@@ -232,6 +299,27 @@ final class PlayerStateMirror {
         }
         if (!String.valueOf(before.get("gamemode")).equals(String.valueOf(after.get("gamemode")))) {
             changed.put("gamemode", after.get("gamemode"));
+        }
+        if (!Objects.equals(before.get("allowFlight"), after.get("allowFlight"))) {
+            changed.put("allowFlight", after.get("allowFlight"));
+        }
+        if (!Objects.equals(before.get("flying"), after.get("flying"))) {
+            changed.put("flying", after.get("flying"));
+        }
+        // Metadata: one field each, no grouping. The client draws a name and a size, not a
+        // transform, so a rename must not ship the scale and an invisibility toggle must not
+        // ship the name.
+        if (!Objects.equals(before.get("nameTag"), after.get("nameTag"))) {
+            changed.put("nameTag", after.get("nameTag"));
+        }
+        if (!Objects.equals(before.get("scoreTag"), after.get("scoreTag"))) {
+            changed.put("scoreTag", after.get("scoreTag"));
+        }
+        if (Math.abs(number(before.get("scale")) - number(after.get("scale"))) > SCALE_EPSILON) {
+            changed.put("scale", after.get("scale"));
+        }
+        if (!Objects.equals(before.get("invisible"), after.get("invisible"))) {
+            changed.put("invisible", after.get("invisible"));
         }
         // The selected hotbar slot is a position in the inventory, not inventory content: it is
         // one small int and it travels alone, so a slot press does not ship 41 item stacks.
@@ -315,6 +403,19 @@ final class PlayerStateMirror {
         state.put("health", (double) player.getHealth());
         state.put("maxHealth", player.getMaxHealth());
         state.put("gamemode", gameModeName(player.getGamemode()));
+        // Flight lives in AdventureSettings on this side: ALLOW_FLIGHT is the permission,
+        // FLYING the current state. PocketMine's `setAllowFlight()` / `setFlying()` produce an
+        // UpdateAbilitiesPacket that the host drops as mirror bookkeeping, so these two bits are
+        // the only path those calls reach the client by.
+        AdventureSettings settings = player.getAdventureSettings();
+        state.put("allowFlight", settings.get(AdventureSettings.Type.ALLOW_FLIGHT));
+        state.put("flying", settings.get(AdventureSettings.Type.FLYING));
+        // Metadata the client draws but the bridge never encodes. `scoreTag` is nullable in
+        // Nukkit; "" is the wire's way of saying "no line under the name".
+        state.put("nameTag", player.getNameTag());
+        state.put("scoreTag", player.getScoreTag() == null ? "" : player.getScoreTag());
+        state.put("scale", player.getScale());
+        state.put("invisible", player.getDataFlag(Entity.DATA_FLAG_INVISIBLE, Entity.DATA_TYPE_BYTE));
         // Which of the nine hotbar slots the client is holding. Without this, a plugin's
         // `getItemInHand()` answers with slot 0 forever, whoever the player actually selected.
         state.put("heldSlot", player.getInventory().getHeldItemIndex());

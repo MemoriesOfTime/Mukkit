@@ -325,6 +325,82 @@ $check(
     $line
 );
 
+// ---------------------------------------------------------------- scale and invisibility
+// Two metadata fields with no packet of their own on the PocketMine side: `setScale()` and
+// `setInvisible()` only set `networkPropertiesDirty` there, so without these extras a pet or a
+// boss would change size and become unseen only in the plugin's own memory.
+$ops = $command('e-scale 1.5');
+$states = $statesOf($ops);
+$check(
+    'setScale() reaches the bridge for that entity',
+    isset($states[700]) && abs((float) ($states[700][6]['scale'] ?? 0.0) - 1.5) < 0.0001,
+    (string) json_encode($states)
+);
+$check(
+    'a size change does not re-assert the name or the effects',
+    isset($states[700])
+        && !array_key_exists('name', $states[700][6])
+        && !array_key_exists('effects', $states[700][6]),
+    (string) json_encode($states)
+);
+
+$ops = $command('e-invis on');
+$states = $statesOf($ops);
+$check(
+    'setInvisible() reaches the bridge for that entity',
+    isset($states[700]) && ($states[700][6]['invisible'] ?? null) === true,
+    (string) json_encode($states)
+);
+
+$idleOps = $profile->tick([]);
+$check(
+    'scale and invisibility are reported once, not every tick',
+    $statesOf($idleOps) === [],
+    (string) json_encode($statesOf($idleOps))
+);
+
+// Nukkit pushes both back; the snapshot is complete, so what it says wins.
+$sync([
+    [700, 'minecraft:zombie', 11.0, 64.0, 10.0, 90.0, 0.0,
+        ['hp' => 18.0, 'name' => 'Bob', 'scale' => 2.0, 'invisible' => true]],
+    [702, 'minecraft:squid', 1.0, 62.0, 1.0, 0.0, 0.0, ['hp' => 10.0]],
+]);
+$line = $report();
+$check('a scale pushed by Nukkit is what the plugin reads back', str_contains($line, 'scale=2.00'), $line);
+$check('an invisibility flag pushed by Nukkit is what the plugin reads back', str_contains($line, 'invis=yes'), $line);
+$idleOps = $profile->tick([]);
+$check(
+    'a mirrored scale and invisibility do not bounce back to Nukkit',
+    $statesOf($idleOps) === [],
+    (string) json_encode($statesOf($idleOps))
+);
+
+// Absent means default, not "leave it": an entity that became visible again on Nukkit's side has
+// to become visible in the mirror too.
+$sync([
+    [700, 'minecraft:zombie', 11.0, 64.0, 10.0, 90.0, 0.0, ['hp' => 18.0, 'name' => 'Bob']],
+    [702, 'minecraft:squid', 1.0, 62.0, 1.0, 0.0, 0.0, ['hp' => 10.0]],
+]);
+$line = $report();
+$check(
+    'a snapshot without scale or invisibility resets both',
+    str_contains($line, 'scale=1.00') && str_contains($line, 'invis=no'),
+    $line
+);
+
+// A scale of zero is not a small entity; it is a broken frame.
+$ops = $sync([[700, 'minecraft:zombie', 11.0, 64.0, 10.0, 90.0, 0.0, ['hp' => 18.0, 'scale' => 0]]]);
+$check(
+    'a zero scale is reported, not applied',
+    str_contains($messages($ops), 'must be greater than 0'),
+    $messages($ops)
+);
+$check(
+    'and the entity keeps the size it had',
+    str_contains($report(), 'scale=1.00'),
+    $report()
+);
+
 // ---------------------------------------------------------------- a dropped stack
 // A dropped item is the inventory dialect one level down: same id/count/damage/NBT, carried in
 // the entity's extras map instead of a slot tuple.

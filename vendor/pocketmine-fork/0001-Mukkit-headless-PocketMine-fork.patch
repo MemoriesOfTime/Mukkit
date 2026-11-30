@@ -1,4 +1,4 @@
-From e767d7cd32acc295b10ac36aa22882a9fa5ba627 Mon Sep 17 00:00:00 2001
+From f2d7b58ef3d72855e09bc8e70e905c0fc2a56e74 Mon Sep 17 00:00:00 2001
 From: LT_Name <572413378@qq.com>
 Date: Wed, 18 Nov 2026 22:24:12 +0800
 Subject: [PATCH] Mukkit: headless PocketMine fork
@@ -9,17 +9,17 @@ Squashed fork changes: externally driven boot/tick, headless network and world s
  src/entity/Entity.php                |  12 +
  src/mukkit/BridgeBlocks.php          | 111 ++++
  src/mukkit/BridgeEffects.php         | 163 ++++++
- src/mukkit/BridgeEntityMirror.php    | 334 ++++++++++++
+ src/mukkit/BridgeEntityMirror.php    | 361 +++++++++++++
  src/mukkit/BridgeEvents.php          | 543 +++++++++++++++++++
  src/mukkit/BridgeOps.php             |  69 +++
  src/mukkit/BridgePlayerInventory.php | 362 +++++++++++++
- src/mukkit/BridgePlayerState.php     | 273 ++++++++++
- src/mukkit/BridgeWorldData.php       |  77 +++
+ src/mukkit/BridgePlayerState.php     | 393 ++++++++++++++
+ src/mukkit/BridgeWorldData.php       |  86 +++
  src/mukkit/BridgeWorldMirror.php     | 765 +++++++++++++++++++++++++++
  src/mukkit/BridgeWorldProvider.php   |  81 +++
- src/mukkit/BridgeWorldState.php      | 111 ++++
+ src/mukkit/BridgeWorldState.php      | 182 +++++++
  src/mukkit/BridgedPlayer.php         |  89 ++++
- src/mukkit/BridgedPlayers.php        | 180 +++++++
+ src/mukkit/BridgedPlayers.php        | 218 ++++++++
  src/mukkit/BridgedSession.php        | 191 +++++++
  src/mukkit/HeadlessLogger.php        |  84 +++
  src/mukkit/HeadlessServer.php        |  98 ++++
@@ -34,7 +34,7 @@ Squashed fork changes: externally driven boot/tick, headless network and world s
  src/mukkit/polyfill/yaml.php         |  63 +++
  src/scheduler/AsyncTask.php          |  11 +
  src/world/WorldManager.php           |  40 +-
- 29 files changed, 5395 insertions(+), 13 deletions(-)
+ 29 files changed, 5660 insertions(+), 13 deletions(-)
  create mode 100644 src/mukkit/BridgeBlocks.php
  create mode 100644 src/mukkit/BridgeEffects.php
  create mode 100644 src/mukkit/BridgeEntityMirror.php
@@ -482,10 +482,10 @@ index 000000000..7adfedfe6
 +}
 diff --git a/src/mukkit/BridgeEntityMirror.php b/src/mukkit/BridgeEntityMirror.php
 new file mode 100644
-index 000000000..c58880875
+index 000000000..ff90ed5b8
 --- /dev/null
 +++ b/src/mukkit/BridgeEntityMirror.php
-@@ -0,0 +1,334 @@
+@@ -0,0 +1,361 @@
 +<?php
 +
 +declare(strict_types=1);
@@ -568,13 +568,22 @@ index 000000000..c58880875
 +
 +			// Seventh item: a small map, because what an entity carries depends on what it is.
 +			// `hp` for anything living, `item` for a dropped stack (the inventory dialect),
-+			// `name` for a custom name tag and `effects` for potion effects. An arrow or a TNT
++			// `name` for a custom name tag, `scale` / `invisible` for the metadata a plugin can
++			// also write, and `effects` for potion effects. An arrow or a TNT
 +			// block may carry nothing at all.
 +			$extra = isset($row[7]) && is_array($row[7]) ? $row[7] : [];
 +			$health = isset($extra["hp"]) ? (float) $extra["hp"] : null;
 +			$itemTuple = isset($extra["item"]) && is_array($extra["item"]) ? $extra["item"] : null;
 +			$name = isset($extra["name"]) ? (string) $extra["name"] : "";
 +			$effects = isset($extra["effects"]) && is_array($extra["effects"]) ? $extra["effects"] : [];
++			//Absent means the default, not "leave it": the snapshot is complete, so an entity
++			//that stopped being invisible has to become visible here too.
++			$scale = isset($extra["scale"]) ? (float) $extra["scale"] : 1.0;
++			$invisible = isset($extra["invisible"]) ? (bool) $extra["invisible"] : false;
++			if(!is_finite($scale) || $scale <= 0.0){
++				$gaps[] = "entity " . $id . ": scale " . var_export($extra["scale"], true) . " must be greater than 0";
++				$scale = 1.0;
++			}
 +
 +			if($entity === null || $entity->isClosed()){
 +				unset($this->entities[$worldName][$id], $this->shadow[$worldName][$id]);
@@ -606,6 +615,14 @@ index 000000000..c58880875
 +			//old one": a name cleared on Nukkit's side has to be cleared here too.
 +			if($entity->getNameTag() !== $name){
 +				$entity->setNameTag($name);
++			}
++
++			//Same "complete snapshot" rule for the two metadata fields a plugin can also write.
++			if(abs($entity->getScale() - $scale) > self::SCALE_EPSILON){
++				$entity->setScale($scale);
++			}
++			if($entity->isInvisible() !== $invisible){
++				$entity->setInvisible($invisible);
 +			}
 +
 +			if($health !== null && $entity instanceof Living && abs($entity->getHealth() - $health) > self::HEALTH_EPSILON){
@@ -668,6 +685,12 @@ index 000000000..c58880875
 +			if(!self::sameEffects($before, $after)){
 +				$extras["effects"] = $after["effects"];
 +			}
++			if(abs(($before["scale"] ?? 1.0) - ($after["scale"] ?? 1.0)) > self::SCALE_EPSILON){
++				$extras["scale"] = $after["scale"];
++			}
++			if(($before["invisible"] ?? false) !== ($after["invisible"] ?? false)){
++				$extras["invisible"] = $after["invisible"];
++			}
 +			if(!self::moved($before, $after) && $extras === []){
 +				continue;
 +			}
@@ -715,6 +738,8 @@ index 000000000..c58880875
 +	private const POSITION_EPSILON = 0.001;
 +	private const ROTATION_EPSILON = 0.05;
 +	private const HEALTH_EPSILON = 0.001;
++	/** A thousandth of a scale is below what either client draws. */
++	private const SCALE_EPSILON = 0.001;
 +
 +	/**
 +	 * @param array<string, mixed> $before
@@ -770,6 +795,8 @@ index 000000000..c58880875
 +			"yaw" => $location->yaw,
 +			"pitch" => $location->pitch,
 +			"name" => $entity->getNameTag(),
++			"scale" => $entity->getScale(),
++			"invisible" => $entity->isInvisible(),
 +			"effects" => [],
 +		];
 +		if($entity instanceof Living){
@@ -1814,10 +1841,10 @@ index 000000000..4e7b70c7e
 +}
 diff --git a/src/mukkit/BridgePlayerState.php b/src/mukkit/BridgePlayerState.php
 new file mode 100644
-index 000000000..398fb9db1
+index 000000000..c943edb61
 --- /dev/null
 +++ b/src/mukkit/BridgePlayerState.php
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,393 @@
 +<?php
 +
 +declare(strict_types=1);
@@ -1855,6 +1882,9 @@ index 000000000..398fb9db1
 +
 +	/** Food and saturation are unitless half-hearts; a thousandth is float noise. */
 +	private const HUNGER_EPSILON = 0.001;
++
++	/** A thousandth of a scale is below what either client draws. */
++	private const SCALE_EPSILON = 0.001;
 +
 +	/** @var array<string, array<string, mixed>> */
 +	private array $shadow = [];
@@ -1922,6 +1952,32 @@ index 000000000..398fb9db1
 +		}
 +		if($before["gamemode"] !== $after["gamemode"]){
 +			$changed["gamemode"] = $after["gamemode"];
++		}
++		//Flight is two independent bits, not one. `allowFlight` is the permission (what a lobby
++		//grants so a player may double-tap into the air) and `flying` is the current state; a
++		//plugin that only revokes the permission must not also be reported as landing, or the
++		//client would be pulled out of the air by a rule nobody wrote.
++		if($before["allowFlight"] !== $after["allowFlight"]){
++			$changed["allowFlight"] = $after["allowFlight"];
++		}
++		if($before["flying"] !== $after["flying"]){
++			$changed["flying"] = $after["flying"];
++		}
++		//Metadata. None of it produces a packet on this side (no entity tracking, no world tick),
++		//so a plugin's `setNameTag()` / `setScale()` / `setInvisible()` would otherwise stay
++		//inside this process: the plugin reads back what it wrote, and the client keeps drawing
++		//the old name and the old size.
++		if($before["nameTag"] !== $after["nameTag"]){
++			$changed["nameTag"] = $after["nameTag"];
++		}
++		if($before["scoreTag"] !== $after["scoreTag"]){
++			$changed["scoreTag"] = $after["scoreTag"];
++		}
++		if(abs($before["scale"] - $after["scale"]) > self::SCALE_EPSILON){
++			$changed["scale"] = $after["scale"];
++		}
++		if($before["invisible"] !== $after["invisible"]){
++			$changed["invisible"] = $after["invisible"];
 +		}
 +		//The selected hotbar slot is a position in the inventory, not inventory content: one
 +		//small int, so pressing a hotbar key does not ship 41 item stacks to Nukkit.
@@ -2018,6 +2074,72 @@ index 000000000..398fb9db1
 +			}
 +		}
 +
++		if(array_key_exists("allowFlight", $state) || array_key_exists("flying", $state)){
++			$allow = array_key_exists("allowFlight", $state)
++				? self::boolField($state["allowFlight"])
++				: $player->getAllowFlight();
++			$flying = array_key_exists("flying", $state)
++				? self::boolField($state["flying"])
++				: $player->isFlying();
++			//`(bool) "false"` is true, which would drop a player out of the air on a malformed
++			//frame. Refuse the pair and say why rather than picking a default.
++			if($allow === null || $flying === null){
++				$gaps[] = "flying/allowFlight must be booleans";
++			}else{
++				//Permission first: setting `flying` while flight is still forbidden leaves the
++				//player in a state the next game-mode or ability sync will silently undo.
++				if($allow !== $player->getAllowFlight()){
++					$player->setAllowFlight($allow);
++				}
++				if($flying !== $player->isFlying()){
++					$player->setFlying($flying);
++				}
++			}
++		}
++
++		//Metadata. Each one is a single public getter/setter pair; the reason they need carrying
++		//at all is that they only exist as a `networkPropertiesDirty` flag here, and nothing in
++		//this process ever turns that flag into a packet.
++		if(array_key_exists("nameTag", $state)){
++			if(!is_string($state["nameTag"])){
++				$gaps[] = "nameTag must be a string";
++			}elseif($state["nameTag"] !== $player->getNameTag()){
++				$player->setNameTag($state["nameTag"]);
++			}
++		}
++
++		if(array_key_exists("scoreTag", $state)){
++			//`null` and `""` are the same thing to both sides: "no line under the name". The wire
++			//normalises to "", so a null from a hand-written frame is not a separate state.
++			if($state["scoreTag"] !== null && !is_string($state["scoreTag"])){
++				$gaps[] = "scoreTag must be a string";
++			}elseif(($state["scoreTag"] ?? "") !== ($player->getScoreTag() ?? "")){
++				$player->setScoreTag($state["scoreTag"] ?? "");
++			}
++		}
++
++		if(array_key_exists("scale", $state)){
++			$scale = $state["scale"];
++			//Upstream throws on `<= 0`; a mirror that reports and keeps the old size is more
++			//useful than one where a broken frame takes the whole tick down.
++			if(!is_int($scale) && !is_float($scale)){
++				$gaps[] = "scale must be a number";
++			}elseif(!is_finite((float) $scale) || (float) $scale <= 0.0){
++				$gaps[] = "scale " . var_export($scale, true) . " must be greater than 0";
++			}elseif(abs($player->getScale() - (float) $scale) > self::SCALE_EPSILON){
++				$player->setScale((float) $scale);
++			}
++		}
++
++		if(array_key_exists("invisible", $state)){
++			$invisible = self::boolField($state["invisible"]);
++			if($invisible === null){
++				$gaps[] = "invisible must be a boolean";
++			}elseif($invisible !== $player->isInvisible()){
++				$player->setInvisible($invisible);
++			}
++		}
++
 +		if(array_key_exists("heldSlot", $state)){
 +			$value = $state["heldSlot"];
 +			//Only integers are slots. A float that is not integral, a string, or a boolean is a
@@ -2065,6 +2187,22 @@ index 000000000..398fb9db1
 +	}
 +
 +	/**
++	 * A JSON boolean, or null when the frame said something else.
++	 *
++	 * Only `true`/`false` and the integers 0/1 are accepted. A string is not: `(bool) "false"`
++	 * is true, which would put a player in the air because a frame was written by hand.
++	 */
++	private static function boolField(mixed $value) : ?bool{
++		if(is_bool($value)){
++			return $value;
++		}
++		if($value === 0 || $value === 1){
++			return $value === 1;
++		}
++		return null;
++	}
++
++	/**
 +	 * @return array<string, mixed>
 +	 */
 +	private static function snapshot(Player $player) : array{
@@ -2079,6 +2217,15 @@ index 000000000..398fb9db1
 +			"health" => $player->getHealth(),
 +			"maxHealth" => $player->getMaxHealth(),
 +			"gamemode" => strtolower($player->getGamemode()->name),
++			//Two bits, not one: see `diff()` for why they must not travel as a single flag.
++			"allowFlight" => $player->getAllowFlight(),
++			"flying" => $player->isFlying(),
++			//Metadata the client draws but this process never encodes. `scoreTag` is nullable
++			//upstream; the wire says "" for "no line", so a null never becomes a field.
++			"nameTag" => $player->getNameTag(),
++			"scoreTag" => $player->getScoreTag() ?? "",
++			"scale" => $player->getScale(),
++			"invisible" => $player->isInvisible(),
 +			//Which of the nine hotbar slots the player is holding. Without it `getItemInHand()`
 +			//always answers with slot 0, whoever the client actually selected.
 +			"heldSlot" => $player->getInventory()->getHeldItemIndex(),
@@ -2093,10 +2240,10 @@ index 000000000..398fb9db1
 +}
 diff --git a/src/mukkit/BridgeWorldData.php b/src/mukkit/BridgeWorldData.php
 new file mode 100644
-index 000000000..faba1ab4d
+index 000000000..584493079
 --- /dev/null
 +++ b/src/mukkit/BridgeWorldData.php
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,86 @@
 +<?php
 +
 +declare(strict_types=1);
@@ -2117,6 +2264,10 @@ index 000000000..faba1ab4d
 +	private string $name;
 +	private Vector3 $spawn;
 +	private int $time = 6000;
++	//Nukkit keeps one difficulty for the whole server, PocketMine one per world. Storing it here
++	//keeps `World::getDifficulty()` honest for the world Nukkit actually named; the collapse is
++	//documented in `docs/design/protocol.md` rather than papered over with a constant.
++	private int $difficulty = 1;
 +
 +	public function __construct(string $name, ?Vector3 $spawn = null){
 +		$this->name = $name;
@@ -2154,9 +2305,14 @@ index 000000000..faba1ab4d
 +
 +	public function setSpawn(Vector3 $pos) : void{ $this->spawn = $pos; }
 +
-+	public function getDifficulty() : int{ return 1; }
++	public function getDifficulty() : int{ return $this->difficulty; }
 +
-+	public function setDifficulty(int $difficulty) : void{}
++	/**
++	 * Stores whatever the caller decided. Range validation lives in `BridgeWorldState::apply()`
++	 * - this class is also written by the mirror, and a frame this side cannot understand must
++	 * be reported there, not clamped into a plausible-looking number.
++	 */
++	public function setDifficulty(int $difficulty) : void{ $this->difficulty = $difficulty; }
 +
 +	public function getRainTime() : int{ return 0; }
 +
@@ -3034,26 +3190,32 @@ index 000000000..a869688b6
 +}
 diff --git a/src/mukkit/BridgeWorldState.php b/src/mukkit/BridgeWorldState.php
 new file mode 100644
-index 000000000..8c12fffb6
+index 000000000..a47122dc1
 --- /dev/null
 +++ b/src/mukkit/BridgeWorldState.php
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,182 @@
 +<?php
 +
 +declare(strict_types=1);
 +
 +namespace pocketmine\mukkit;
 +
++use pocketmine\math\Vector3;
 +use pocketmine\world\World;
 +
 +/**
-+ * Two-way mirror of a world's clock.
++ * Two-way mirror of a world's clock, spawn point and difficulty.
 + *
 + * `World::tick()` never runs under this bridge, so PocketMine's clock is frozen at whatever the
 + * world was created with. A plugin reading `$world->getTime()` would get 6000 forever, and
 + * `$world->setTime(0)` would change a number no client ever sees. This class carries both
 + * directions: Nukkit's advancing clock reaches the plugin, and a plugin's `setTime()` reaches
 + * Nukkit (which is what sends `SetTimePacket` to the clients).
++ *
++ * Spawn and difficulty ride along for the same reason: Nukkit owns both, and a plugin that asks
++ * `getSpawnLocation()` or `getDifficulty()` before this class runs gets the placeholder
++ * `(0, 64, 0)` / `1` the world was created with. Difficulty has no per-world equivalent on the
++ * Nukkit side (one number for the whole server), so the collapse is deliberate and documented.
 + *
 + * Unlike the player and inventory mirrors, this one is keyed by world rather than by player:
 + * there is one clock per world, and every plugin in that world is looking at the same number.
@@ -3065,7 +3227,10 @@ index 000000000..8c12fffb6
 + */
 +final class BridgeWorldState{
 +
-+	/** @var array<string, array{time: int, stopped: bool}> world folder name => clock */
++	/** Sub-millimetre: two coordinate pipelines disagree below this. */
++	private const POSITION_EPSILON = 0.001;
++
++	/** @var array<string, array{time: int, stopped: bool, spawn: array{float, float, float}, difficulty: int}> world folder name => clock */
 +	private array $shadow = [];
 +
 +	/**
@@ -3079,10 +3244,10 @@ index 000000000..8c12fffb6
 +	/**
 +	 * Reports what PocketMine changed since the last look.
 +	 *
-+	 * The first call for a world returns the whole clock: nothing carried it over the way the
++	 * The first call for a world returns the whole state: nothing carried it over the way the
 +	 * join frame carries a player's position.
 +	 *
-+	 * @return array<string, int|bool>
++	 * @return array<string, mixed>
 +	 */
 +	public function diff(string $name, World $world) : array{
 +		$after = self::snapshot($world);
@@ -3098,6 +3263,14 @@ index 000000000..8c12fffb6
 +		}
 +		if($before["stopped"] !== $after["stopped"]){
 +			$changed["stopped"] = $after["stopped"];
++		}
++		//A spawn is three numbers, not one: sending them as a group keeps "moved spawn, kept
++		//rotation" from existing as a state a half-applied frame could produce.
++		if(!self::sameSpawn($before["spawn"], $after["spawn"])){
++			$changed["spawn"] = $after["spawn"];
++		}
++		if($before["difficulty"] !== $after["difficulty"]){
++			$changed["difficulty"] = $after["difficulty"];
 +		}
 +		return $changed;
 +	}
@@ -3129,8 +3302,32 @@ index 000000000..8c12fffb6
 +			}
 +		}
 +
++		if(isset($state["spawn"])){
++			$spawn = self::vector($state["spawn"]);
++			if($spawn === null){
++				$gaps[] = "spawn must be [x, y, z]";
++			}else{
++				//The provider, not `World::setSpawnLocation()`: the latter fires SpawnChangeEvent
++				//and queues a SetSpawnPositionPacket for every session, and applying a mirror is
++				//not a plugin action. Nukkit has already told the client its own spawn; the
++				//world-state diff is what carries a plugin's write back.
++				$world->getProvider()->getWorldData()->setSpawn($spawn);
++			}
++		}
++
++		if(array_key_exists("difficulty", $state)){
++			$difficulty = $state["difficulty"];
++			//0-3 is Bedrock's range. Anything else is a broken frame; clamping it would turn a
++			//bug into a difficulty nobody asked for.
++			if(!is_int($difficulty) || $difficulty < 0 || $difficulty > 3){
++				$gaps[] = "difficulty must be 0-3";
++			}else{
++				$world->getProvider()->getWorldData()->setDifficulty($difficulty);
++			}
++		}
++
 +		foreach(array_keys($state) as $key){
-+			if($key !== "time" && $key !== "stopped"){
++			if($key !== "time" && $key !== "stopped" && $key !== "spawn" && $key !== "difficulty"){
 +				$gaps[] = "unknown field " . $key;
 +			}
 +		}
@@ -3140,13 +3337,43 @@ index 000000000..8c12fffb6
 +	}
 +
 +	/**
-+	 * @return array{time: int, stopped: bool}
++	 * @return array{time: int, stopped: bool, spawn: array{float, float, float}, difficulty: int}
 +	 */
 +	private static function snapshot(World $world) : array{
++		$spawn = $world->getSpawnLocation();
 +		return [
 +			"time" => $world->getTime(),
 +			"stopped" => $world->stopTime,
++			"spawn" => [$spawn->x, $spawn->y, $spawn->z],
++			"difficulty" => $world->getDifficulty(),
 +		];
++	}
++
++	/**
++	 * @param array{float, float, float} $before
++	 * @param array{float, float, float} $after
++	 */
++	private static function sameSpawn(array $before, array $after) : bool{
++		return abs($before[0] - $after[0]) <= self::POSITION_EPSILON
++			&& abs($before[1] - $after[1]) <= self::POSITION_EPSILON
++			&& abs($before[2] - $after[2]) <= self::POSITION_EPSILON;
++	}
++
++	/**
++	 * @return Vector3|null null when the frame is not three numbers
++	 */
++	private static function vector(mixed $value) : ?Vector3{
++		if(!is_array($value) || count($value) !== 3){
++			return null;
++		}
++		$coords = [];
++		foreach($value as $coordinate){
++			if(!is_int($coordinate) && !is_float($coordinate)){
++				return null;
++			}
++			$coords[] = (float) $coordinate;
++		}
++		return new Vector3($coords[0], $coords[1], $coords[2]);
 +	}
 +}
 diff --git a/src/mukkit/BridgedPlayer.php b/src/mukkit/BridgedPlayer.php
@@ -3246,10 +3473,10 @@ index 000000000..e16386c9c
 +}
 diff --git a/src/mukkit/BridgedPlayers.php b/src/mukkit/BridgedPlayers.php
 new file mode 100644
-index 000000000..89f393cca
+index 000000000..ee9dcf219
 --- /dev/null
 +++ b/src/mukkit/BridgedPlayers.php
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,218 @@
 +<?php
 +
 +declare(strict_types=1);
@@ -3260,6 +3487,7 @@ index 000000000..89f393cca
 +use pocketmine\player\PlayerInfo;
 +use pocketmine\Server;
 +use pocketmine\entity\Location;
++use pocketmine\math\Vector3;
 +use pocketmine\world\World;
 +use Ramsey\Uuid\Uuid;
 +
@@ -3292,7 +3520,7 @@ index 000000000..89f393cca
 +	){}
 +
 +	/**
-+	 * @param array{x?: float|int, y?: float|int, z?: float|int, yaw?: float|int, pitch?: float|int, world?: string, heldSlot?: int} $position
++	 * @param array{x?: float|int, y?: float|int, z?: float|int, yaw?: float|int, pitch?: float|int, world?: string, heldSlot?: int, spawn?: array{float, float, float}, difficulty?: int} $position
 +	 */
 +	public function join(string $bridgeId, string $name, array $position = []) : BridgedPlayer{
 +		if(isset($this->players[$bridgeId])){
@@ -3300,6 +3528,12 @@ index 000000000..89f393cca
 +		}
 +
 +		$world = $this->world(isset($position["world"]) ? (string) $position["world"] : null);
++		//The world starts with this side's placeholders (spawn 0,64,0, difficulty 1). Seeding it
++		//from the join frame matters for a player who arrives with a bed spawn or an old save: a
++		//world clock is diffed from any bridged player, and the first diff would otherwise
++		//report the placeholders back to Nukkit and overwrite the real spawn. Same reasoning as
++		//the operator bit: the truth is in the frame, and it is needed before any plugin runs.
++		self::seedWorld($world, $position);
 +		$location = new Location(
 +			(float) ($position["x"] ?? 0.5),
 +			(float) ($position["y"] ?? 65.0),
@@ -3341,6 +3575,37 @@ index 000000000..89f393cca
 +
 +		$this->players[$bridgeId] = $player;
 +		return $player;
++	}
++
++	/**
++	 * Copies a world's spawn/difficulty out of a join frame.
++	 *
++	 * Both are optional: a frame from an older adapter simply does not carry them, and the world
++	 * keeps its placeholders until the first `world.state` arrives. Values are validated here
++	 * because they land in a world object every plugin can read.
++	 *
++	 * @param array<string, mixed> $position
++	 */
++	private static function seedWorld(World $world, array $position) : void{
++		$spawn = $position["spawn"] ?? null;
++		if(is_array($spawn) && count($spawn) === 3){
++			$coords = [];
++			foreach($spawn as $coordinate){
++				if(!is_int($coordinate) && !is_float($coordinate)){
++					$coords = [];
++					break;
++				}
++				$coords[] = (float) $coordinate;
++			}
++			if($coords !== []){
++				$world->getProvider()->getWorldData()->setSpawn(new Vector3($coords[0], $coords[1], $coords[2]));
++			}
++		}
++
++		$difficulty = $position["difficulty"] ?? null;
++		if(is_int($difficulty) && $difficulty >= 0 && $difficulty <= 3){
++			$world->getProvider()->getWorldData()->setDifficulty($difficulty);
++		}
 +	}
 +
 +	public function quit(string $bridgeId, string $reason = "client disconnected") : ?BridgedPlayer{

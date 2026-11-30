@@ -243,10 +243,25 @@ JVM 侧两处翻译值得记住：
 `$player`，背包同步挂在同样私有的 `InventoryManager` 上。想让这些包"自然流出来"，就得复刻
 登录流程——那比对比公共 API 危险得多。
 
-宿主在 tick 末尾对比 `getLocation()` / `getHealth()` / `getMaxHealth()` / `getGamemode()`，
-只把变化的字段发出去；Nukkit 侧对称地按 `mukkit.stateInterval`（默认 2 tick）轮询自己的玩家。
-两边应用之后都用**结果**重设影子副本——上游会把血量夹到上限、插件可能取消
-`PlayerGameModeChangeEvent`，只有读回来才不会把没发生的变化再报一次。
+宿主在 tick 末尾对比 `getLocation()` / `getHealth()` / `getMaxHealth()` / `getGamemode()` /
+`getAllowFlight()` / `isFlying()`，只把变化的字段发出去；Nukkit 侧对称地按 `mukkit.stateInterval`
+（默认 2 tick）轮询自己的玩家。两边应用之后都用**结果**重设影子副本——上游会把血量夹到上限、
+插件可能取消 `PlayerGameModeChangeEvent`，只有读回来才不会把没发生的变化再报一次。
+
+飞行在这条路上是**两个位**：PM 的 `setAllowFlight()` / `setFlying()` 最终都走
+`NetworkSession::syncAbilities()`，也就是一个 `UpdateAbilitiesPacket`——而那个包里还有 build /
+mine / operator 这些桥不搬的位。所以宿主不转发这个包（`PmRuntime::isMirrorBookkeeping()` 按类
+丢弃并记一条 debug），两个位改由 `player.state` 承载，落点是 Nukkit 的
+`AdventureSettings.ALLOW_FLIGHT` / `FLYING`。
+
+元数据（名牌 / 分数标签 / 缩放 / 隐身）同理：它们的 setter 只置 `networkPropertiesDirty`，等实体
+追踪去发 `SetActorDataPacket`，而无头宿主没有实体追踪。所以这四个字段也走 `player.state`，实体上
+的两个（`scale` / `invisible`）走 `entity.sync` 的 extras。锚点都是公共 API：
+`setNameTag()` / `setScoreTag()` / `setScale()` / `setInvisible()`。
+
+世界元数据走同一条规矩：`BridgeWorldData` 的出生点与难度从 `world.state` 与 join 帧落进来，
+`getDifficulty()` 不再返回常量 1。难度在 Nukkit 是 `Server::getDifficulty()`（全服一个），所以
+写入是塌缩的，理由记在 `docs/design/protocol.md`。
 
 没有新切口：`setPosition()` / `setRotation()` / `resetLastMovements()` 都是 protected 的上游原语，
 `BridgedPlayer` 是子类，这正是子类的用途。位置写入刻意不走 `teleport()`：那会触发
@@ -289,7 +304,7 @@ diff），也不 vendor 整份源码（上游一升级就是几万行噪声）�
 - 升级基线 = 换 base + 重打补丁 + 跑 L3
 - 基线：`6a7cc02e9dff59b69241aa0bcffdb9903ce86beb`（pmmp `stable`，`git describe` =
   `5.44.3-2-g6a7cc02e9`，2026-07-09）。当前单个 patch 重建出的 tree hash 是
-  `f161737e2bddb408d1fcf7582829a33043b10448`。
+  `a9a12ed06ddda00d394018e8cc9f7f39bfc9f823`。
 
 **`vendor/` 是这一步的硬依赖。** jar 里除了 `src` 还要 `vendor`（composer 依赖，13 MB），少了
 它 `./gradlew build` 一样成功——只是打出一个 2 MB 的 jar，到用户机器上 PM 起不来。所以

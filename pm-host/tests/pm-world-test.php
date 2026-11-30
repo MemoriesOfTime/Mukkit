@@ -305,7 +305,20 @@ $profile->tick([[
     'k' => 'event',
     'name' => 'player.join',
     'player' => $uuid,
-    'data' => ['name' => 'Steve', 'x' => 0.5, 'y' => 64.0, 'z' => 0.5, 'yaw' => 0.0, 'pitch' => 0.0, 'world' => 'arena'],
+    'data' => [
+        'name' => 'Steve',
+        'x' => 0.5,
+        'y' => 64.0,
+        'z' => 0.5,
+        'yaw' => 0.0,
+        'pitch' => 0.0,
+        'world' => 'arena',
+        //World metadata rides with the join: without it the host would create the world with
+        //(0,64,0) / difficulty 1 and its first world-state diff would push those placeholders
+        //back, moving a real spawn.
+        'spawn' => [10.0, 65.0, -3.0],
+        'difficulty' => 2,
+    ],
 ]]);
 $check(
     'the player is in the world the join frame named',
@@ -429,6 +442,129 @@ $check(
     'a clock for a world nobody joined is refused',
     str_contains($messages($ops), 'no world named nowhere'),
     $messages($ops)
+);
+
+// ---------------------------------------------------------------- spawn and difficulty
+// Both used to be constants on the host side: spawn (0,64,0), difficulty 1. A lobby plugin that
+// reads the spawn before moving it got the placeholder, and a minigame that set the difficulty
+// changed a number nobody read.
+$check(
+    'the join frame lands spawn and difficulty before any poll',
+    str_contains($clock(), 'spawn=10.00,65.00,-3.00 difficulty=2'),
+    $clock()
+);
+$profile->tick([]);
+$check(
+    'the first world-state diff keeps what the join frame brought',
+    str_contains($clock(), 'spawn=10.00,65.00,-3.00 difficulty=2'),
+    $clock()
+);
+$ops = $profile->tick([['k' => 'command', 'sender' => 'console', 'line' => 'm5spawn 12.5 70 -4.25']]);
+$state = $worldStateOf($ops);
+$check(
+    'setSpawnLocation() reaches the bridge as one three-number field',
+    ($state['spawn'] ?? null) === [12.5, 70.0, -4.25],
+    (string) json_encode($state)
+);
+$check(
+    'and does not drag the clock or difficulty along',
+    !array_key_exists('time', $state) && !array_key_exists('difficulty', $state),
+    (string) json_encode($state)
+);
+$check(
+    'moving the spawn does not emit a packet the bridge cannot map',
+    !str_contains($messages($ops), 'packet.unsupported'),
+    $messages($ops)
+);
+$check(
+    'the plugin sees the spawn it just set',
+    str_contains($clock(), 'spawn=12.50,70.00,-4.25'),
+    $clock()
+);
+
+$ops = $profile->tick([['k' => 'command', 'sender' => 'console', 'line' => 'm5diff 3']]);
+$state = $worldStateOf($ops);
+$check(
+    'setDifficulty() reaches the bridge on its own',
+    ($state['difficulty'] ?? null) === 3 && !array_key_exists('spawn', $state),
+    (string) json_encode($state)
+);
+$check(
+    'changing the difficulty does not emit a packet the bridge cannot map',
+    !str_contains($messages($ops), 'packet.unsupported'),
+    $messages($ops)
+);
+
+$idleOps = $profile->tick([]);
+$check(
+    'a moved spawn and difficulty are reported once, not every tick',
+    $worldStateOf($idleOps) === [],
+    (string) json_encode($worldStateOf($idleOps))
+);
+
+// Inbound: Nukkit owns both, so what it sends has to land in the world the plugin reads.
+$profile->tick([[
+    'k' => 'world.state',
+    'world' => 'arena',
+    's' => ['spawn' => [1.0, 66.0, 2.0], 'difficulty' => 0],
+]]);
+$check(
+    'a spawn and difficulty pushed by Nukkit are what the plugin reads back',
+    str_contains($clock(), 'spawn=1.00,66.00,2.00 difficulty=0'),
+    $clock()
+);
+$afterPush = $profile->tick([]);
+$check(
+    'the pushed world state is not echoed back to Nukkit',
+    $worldStateOf($afterPush) === [],
+    (string) json_encode($worldStateOf($afterPush))
+);
+
+// Same rule as a bad hand-written player frame: refuse it, do not clamp it into something
+// plausible. Bedrock's range is 0-3.
+$ops = $profile->tick([['k' => 'world.state', 'world' => 'arena', 's' => ['difficulty' => 7]]]);
+$check(
+    'a difficulty outside 0-3 is reported, not clamped',
+    str_contains($messages($ops), 'difficulty must be 0-3'),
+    $messages($ops)
+);
+$check(
+    'and the plugin keeps reading the last good value',
+    str_contains($clock(), 'difficulty=0'),
+    $clock()
+);
+
+// A broken frame is refused where it enters, not half-applied in a world object every plugin
+// can read. "Two coordinates" and "difficulty 9" are not near-misses to be rounded.
+$profile->tick([['k' => 'event', 'name' => 'player.quit', 'player' => $uuid, 'data' => ['reason' => 'test']]]);
+$ops = $profile->tick([[
+    'k' => 'event',
+    'name' => 'player.join',
+    'player' => $uuid,
+    'data' => [
+        'name' => 'Steve',
+        'x' => 0.5,
+        'y' => 64.0,
+        'z' => 0.5,
+        'world' => 'arena',
+        'spawn' => [1.0, 2.0],
+        'difficulty' => 9,
+    ],
+]]);
+$check(
+    'a broken spawn on the join frame is reported, not applied',
+    str_contains($messages($ops), 'spawn is not [x, y, z]; ignored'),
+    $messages($ops)
+);
+$check(
+    'a difficulty outside 0-3 on the join frame is reported too',
+    str_contains($messages($ops), 'difficulty is not 0-3; ignored'),
+    $messages($ops)
+);
+$check(
+    'and the world keeps the spawn and difficulty it already had',
+    str_contains($clock(), 'spawn=1.00,66.00,2.00 difficulty=0'),
+    $clock()
 );
 
 // ---------------------------------------------------------------- chunk unload

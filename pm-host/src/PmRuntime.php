@@ -58,6 +58,13 @@ final class PmRuntime
     /** @var array<string, int> */
     private array $droppedPackets = [];
 
+    /**
+     * State packets dropped on purpose, one note per class.
+     *
+     * @var array<string, true>
+     */
+    private array $reportedBookkeeping = [];
+
     public function __construct(
         private readonly string $pmRoot,
         private readonly string $dataPath,
@@ -453,6 +460,19 @@ final class PmRuntime
                             . ' is outside 0-8; ignored');
                         unset($data['heldSlot']);
                     }
+                    //World metadata is seeded from the frame before the player exists (see
+                    //`BridgedPlayers::seedWorld()`). A malformed one is dropped here rather than
+                    //half-applied there, for the same reason as the held slot: the world object
+                    //is read by every plugin, and guessing a spawn is worse than not having one.
+                    if (array_key_exists('spawn', $data) && self::vectorOf($data['spawn']) === null) {
+                        $this->reportGap('player.join: spawn is not [x, y, z]; ignored');
+                        unset($data['spawn']);
+                    }
+                    if (array_key_exists('difficulty', $data)
+                        && (!is_int($data['difficulty']) || $data['difficulty'] < 0 || $data['difficulty'] > 3)) {
+                        $this->reportGap('player.join: difficulty is not 0-3; ignored');
+                        unset($data['difficulty']);
+                    }
                     $player = $this->playersOrFail()->join($uuid, $name, $data);
                     //Seed from the join position: nothing has changed yet, so the first tick must
                     //not push a state op for a player that just arrived. The held slot is seeded
@@ -538,7 +558,7 @@ final class PmRuntime
                 //player's own inventory/armour/offhand/cursor. Those changes already travel as
                 //`player.inventory` from the mirror; forwarding the packets as well would send
                 //the same slot twice with different bookkeeping.
-                if (self::isMirrorBookkeeping($packet)) {
+                if ($this->isMirrorBookkeeping($packet)) {
                     continue;
                 }
                 try {
@@ -749,13 +769,19 @@ final class PmRuntime
     }
 
     /**
-     * Packets InventoryManager produces for the player's own inventories.
+     * Packets PocketMine produces for state the mirror already reports semantically.
      *
      * Window content has ids 1-99; `0` is the main inventory, `119` offhand, `120` armour and
      * `124` the UI/cursor/crafting space. The mirror covers the first three; the UI slots are not
      * part of the bridge's slot space at all.
+     *
+     * The three state packets below are the same story one layer up: `player.state` carries
+     * `allowFlight` / `flying`, `world.state` carries `spawn` / `difficulty`. Forwarding the packet
+     * would be a second instruction for one change; mapping it would mean a second abilities
+     * table. Anything else an ability packet can express (build, mine, operator) is *not* bridged,
+     * which is why the note below says so once instead of letting a per-class warn imply it works.
      */
-    private static function isMirrorBookkeeping(object $packet): bool
+    private function isMirrorBookkeeping(object $packet): bool
     {
         if (
             $packet instanceof \pocketmine\network\mcpe\protocol\InventoryContentPacket
@@ -765,7 +791,25 @@ final class PmRuntime
         }
         //The held-slot mirror reports this as `player.state.heldSlot`; the manager's copy would
         //be a second, redundant instruction to the same client.
-        return $packet instanceof \pocketmine\network\mcpe\protocol\MobEquipmentPacket;
+        if ($packet instanceof \pocketmine\network\mcpe\protocol\MobEquipmentPacket) {
+            return true;
+        }
+        if (
+            $packet instanceof \pocketmine\network\mcpe\protocol\UpdateAbilitiesPacket
+            || $packet instanceof \pocketmine\network\mcpe\protocol\SetSpawnPositionPacket
+            || $packet instanceof \pocketmine\network\mcpe\protocol\SetDifficultyPacket
+        ) {
+            $class = $packet::class;
+            if (!isset($this->reportedBookkeeping[$class])) {
+                $this->reportedBookkeeping[$class] = true;
+                $this->logOps[] = Protocol::logOp(
+                    'debug',
+                    'packet ' . $class . ' is carried by a state op instead; other bits in it are not bridged'
+                );
+            }
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -786,8 +830,31 @@ final class PmRuntime
         return \pocketmine\mukkit\BridgePlayerInventory::tupleFor($slot, $item);
     }
 
-    private static function textTypeName(int $type): ?string
+    /**
+     * Three numbers, or null.
+     *
+     * A spawn is either a place or it is not: a two-element array, a string coordinate or a
+     * nested list is a broken frame, and returning a partly-filled vector would put the world's
+     * spawn at the origin.
+     *
+     * @return array{float, float, float}|null
+     */
+    private static function vectorOf(mixed $value): ?array
     {
+        if (!is_array($value) || count($value) !== 3) {
+            return null;
+        }
+        $out = [];
+        foreach ($value as $coordinate) {
+            if (!is_int($coordinate) && !is_float($coordinate)) {
+                return null;
+            }
+            $out[] = (float) $coordinate;
+        }
+        return [$out[0], $out[1], $out[2]];
+    }
+
+    private static function textTypeName(int $type): ?string    {
         return match ($type) {
             \pocketmine\network\mcpe\protocol\TextPacket::TYPE_RAW => 'raw',
             \pocketmine\network\mcpe\protocol\TextPacket::TYPE_CHAT => 'chat',

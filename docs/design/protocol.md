@@ -59,7 +59,7 @@ PHP  ── ready{loaded, rejected, broadcasts, commands, mirror, events[]} ─�
 {"t":"tick","id":1001,"p":{
   "seq": 1001,
   "in": [
-    {"k":"event","name":"player.join","player":"<uuid>","data":{"name":"Steve","op":true}},
+    {"k":"event","name":"player.join","player":"<uuid>","data":{"name":"Steve","op":true,"world":"world","spawn":[0.5,64.0,0.5],"difficulty":1}},
     {"k":"command","sender":"console","line":"/money"},
     {"k":"plugin","plugin":"StubChat","name":"enable"}
   ]
@@ -109,7 +109,7 @@ PHP  ── ready{loaded, rejected, broadcasts, commands, mirror, events[]} ─�
 | `window.slot` | `to`，`window`，`slot`：`[slot, id, count, meta, nbt?]` | 已实现（宿主 → 适配器） |
 | `window.close` | `to`，`window` | 已实现（宿主 → 适配器） |
 | `window.data` | `to`，`window`，`property`，`value` | 已实现（宿主 → 适配器，熔炉/酿造进度） |
-| `world.state` | `world`，`s`：`{time?, stopped?}` | 已实现（双向往返） |
+| `world.state` | `world`，`s`：`{time?, stopped?, spawn?, difficulty?}` | 已实现（双向往返） |
 | `tile` | `world`，`tiles[]` | 已实现（宿主 → 适配器，插件写过的方块实体） |
 | `entity.sync` | `world`，`e`：`[[id, type, x, y, z, yaw, pitch, extra?], ...]` | 已实现（适配器 → 宿主，整份快照） |
 | `entity.state` | `world`，`e`：`[[id, x, y, z, yaw, pitch, extra?], ...]` | 已实现（宿主 → 适配器，只带变化的） |
@@ -365,6 +365,49 @@ PM 侧的 `PlayerInventory::setHeldItemIndex()` 只改内存里的索引，不�
 getter/setter，公开的 `updateFoodExpLevel()` 是"增加"而不是"设为"。桥不反射私有成员，所以
 这一项留在 Nukkit 自己那边。
 
+**飞行是两个位，不是一个**：
+
+```json
+{"o":"player.state","to":"<uuid>","s":{"allowFlight":true}}
+{"o":"player.state","to":"<uuid>","s":{"flying":true}}
+```
+
+- `allowFlight` 是许可（大厅发给玩家、让他能双击起飞），`flying` 是当前是否在空中。只撤许可不能
+  顺带报一次"落地"：那会让客户端被一条没人写过的规则从空中拽下来。反过来，只设 `flying` 也必须
+  能单独过桥，否则每个小游戏都得先给玩家开飞行许可。
+- 两侧的落点：PM 的 `setAllowFlight()` / `setFlying()` ↔ Nukkit 的
+  `AdventureSettings.ALLOW_FLIGHT` / `FLYING`；适配器一次 `update()` 发一个能力包，只在真的变了
+  时才发。
+- 非布尔值（`"on"`、`2` 之类）整组跳过并报一次 `flying/allowFlight must be booleans`：PHP 里
+  `(bool) "false"` 是 true，猜一个值等于把玩家踢上天。
+
+**玩家自己的重生点不在这个 op 里**：`Player::setSpawn()` 是"这个玩家自己的重生点"（床、大厅个人
+点），与世界出生点是两回事；世界出生点走 `world.state` 的 `spawn`。前者还没镜像，见下。
+
+**元数据（名牌 / 分数标签 / 缩放 / 隐身）**：四个字段，各走各的，因为客户端把它们画成四个不同的
+东西：
+
+```json
+{"o":"player.state","to":"<uuid>","s":{"nameTag":"§6Ranked"}}
+{"o":"player.state","to":"<uuid>","s":{"scoreTag":"coins 1200"}}
+{"o":"player.state","to":"<uuid>","s":{"scale":0.5}}
+{"o":"player.state","to":"<uuid>","s":{"invisible":true}}
+```
+
+- 为什么需要专门搬：PM5 里这四个 setter 都只是把 `networkPropertiesDirty` 置位，等实体追踪去发
+  `SetActorDataPacket`；无头宿主既不 tick 世界也没有实体追踪，**这条路径根本不存在**。不搬的话
+  插件读回自己写的值，客户端始终画旧名字、旧大小。
+- Nukkit 侧落点：`Entity::setNameTag()` / `setScoreTag()` / `setScale()` /
+  `setDataFlag(DATA_FLAG_INVISIBLE, DATA_TYPE_BYTE, …)`，四个都走 `setDataProperty`，会以
+  `SetEntityDataPacket` 广播给能看见这个玩家的客户端。
+- `scoreTag` 的 `null` 与 `""` 是同一个意思（"名字下面没有那行字"）；线上统一用 `""`，所以
+  手写帧里的 `null` 不是一个独立状态。
+- `scale` 必须 `> 0` 且有限：上游对 `<= 0` 直接抛 `InvalidArgumentException`。桥不夹到 0.001，而是
+  报一次 `scale … must be greater than 0` 并保留原值 —— 把玩家缩小一千倍比不动更难查。
+- `nameTag` / `scoreTag` 非字符串、`invisible` 非布尔同样只报不应用。
+- **不动 tab 列表**：`Player::setDisplayName()`（列表里的名字）不镜像，队友列表仍由 Nukkit 决定；
+  想改它得同时改 `PlayerListPacket`，是另一件事。
+
 **药水效果**是一个整表，`[id, duration, amplifier, visible, ambient]` 的数组：
 
 ```json
@@ -385,8 +428,10 @@ getter/setter，公开的 `updateFoodExpLevel()` 是"增加"而不是"设为"。
 - PM 没有的效果 id（自定义效果）会报一次 `player state: effect: unknown effect id N` 并跳过；
   Nukkit 不认识的 id 同样只报不猜。
 
-**还没有的**：饥饿消耗值 `exhaustion`（见上）与 PM 的 lifetime total XP。其余玩家状态字段
-（位置、血量、最大血量、游戏模式、手持槽、经验、饥饿、效果、操作员）都已双向。
+**还没有的**：饥饿消耗值 `exhaustion`（见上）、PM 的 lifetime total XP、**玩家自己的重生点**
+（`Player::setSpawn()` / `getSpawn()`，与 `world.state.spawn` 不是一回事：床和床以外的个人点还留在
+Nukkit 那边），以及 tab 列表里的 `displayName`。其余玩家状态字段（位置、血量、最大血量、游戏模式、
+飞行、手持槽、经验、饥饿、效果、操作员、名牌、分数标签、缩放、隐身）都已双向。
 
 **操作员**是同一个 op 里的一个布尔，但因为它的语义和"改世界状态"不同，单独在下一节讲。
 
@@ -565,29 +610,51 @@ PocketMine 插件用一个 `BlockInventory`（最常见的是 `ChestInventory`�
 槽位不是一一对应，当前只按 1:1 处理，炉子类只做到内容与进度，没有配方结算）。方块实体本身
 见上一节。
 
-### 世界状态（时钟）
+### 世界状态（时钟 / 出生点 / 难度）
 
 ```json
 {"o":"world.state","world":"arena","s":{"time":6000,"stopped":false}}
+{"o":"world.state","world":"arena","s":{"spawn":[0.5,64.0,0.5]}}
+{"o":"world.state","world":"arena","s":{"difficulty":2}}
 ```
 
-字段只有两个，都是可选的：
+字段都是可选的：
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `time` | int | 世界自创建以来的 tick 数；`time % 24000` 就是一天中的时刻 |
 | `stopped` | bool | 时间是否暂停（Nukkit 的 `Level::stopTime`） |
+| `spawn` | `[x, y, z]` | 世界出生点。三个数一起发，因为出生点是一个位置，不是三个独立设置 |
+| `difficulty` | int 0–3 | 难度。**Nukkit 只有一个全服难度，PM 是每个世界一个** —— 见下 |
 
 **为什么时钟要镜像**：宿主不跑 `World::tick()`，PM 的时钟除了被 `setTime()` 改之外永远不动。
 不镜像的话，插件 `getTime()` 永远拿到初始值，`setTime(0)` 也只是一个没人看得见的数字。
 
+**为什么出生点和难度也要镜像**：宿主建 `World` 时这两个是占位的（`(0,64,0)` / `1`）。不镜像
+的话，大厅插件读到的是占位值，小游戏调的 `setDifficulty()` 改的是一个没人读的常量。
+
 **方向**：两边都是权威，按字段 last-writer-wins。适配器每 `mukkit.worldInterval` tick（默认 20，
 即 1 s）对**有玩家的世界**轮询一次，把变化的字段发下来；宿主在 tick 末尾对每个有玩家的世界
-diff 一次，插件改了时间就发上去。时间每秒都在走，所以这条 op 正常运行时每秒每个世界一条，
-这是"时钟对得上"的代价，也是间隔按秒而不是按 tick 的原因。
+diff 一次，插件改了时间/出生点/难度就发上去。时间每秒都在走，所以这条 op 正常运行时每秒每个
+世界一条，这是"时钟对得上"的代价，也是间隔按秒而不是按 tick 的原因。
 
-**应用不回声**：PM 的 `setTime()` / `stopTime()` 会给世界里每个玩家发 `SetTimePacket`，宿主在
-应用入站时先记下 outbox 长度、应用后截断，包不会以 `packet.unsupported` 的形式再冒出来。
+**join 帧先落一次**：出生点和难度随 `player.join` 的 `data.spawn` / `data.difficulty` 一起到，
+宿主在建 `World` 时就写进世界元数据（`docs/design/pm-fork.md`）。没有这一步，宿主第一次
+`world.state` diff 会把占位的 `(0,64,0)` / `1` 推回 Nukkit，把真实出生点覆盖掉一个 tick ——
+和 `op`、`heldSlot` 是同一条"帧里的事实要在插件跑之前落地"的规矩。
+
+**难度的塌缩**：Nukkit 的难度是 `Server::getDifficulty()`，全服一个；PM 的
+`World::getDifficulty()` 是每世界一个。桥的选择是**不发明第二个模型**：上报时每个世界都报服务端
+那一个值，写入时任何世界的 `setDifficulty()` 都落到服务端，下一次轮询再把新值推给所有世界。
+所以插件 A 把 `arena` 设成 `peaceful`，`lobby` 也会跟着变成 `peaceful` —— 这是 Nukkit 的模型，
+不是桥的 bug，写在这里以免它看起来像。
+
+**应用不回声**：PM 的 `setTime()` / `stopTime()` / `setSpawnLocation()` / `setDifficulty()` 会给
+世界里每个玩家发 `SetTimePacket` / `SetSpawnPositionPacket` / `SetDifficultyPacket`，宿主在应用
+入站时截断 outbox，包不会以 `packet.unsupported` 的形式再冒出来；插件主动调这几个 API 时产生的
+同名包按"状态已由 op 承载"丢掉（每个类只记一条 debug，见 `PmRuntime::isMirrorBookkeeping()`）。
+应用 `spawn` 走 provider 而不是 `World::setSpawnLocation()`：后者会发 `SpawnChangeEvent` 并给每个
+会话排队一个包，而应用镜像不是插件动作。
 
 **天气没有对应字段**：PocketMine 5 的 `World` 根本没有 `isRaining()` / `setRaining()`，整块
 天气 API 被上游删掉了。所以 `world.state` 不带天气；宿主收到 `rain` 这类字段会报一次
@@ -610,11 +677,16 @@ diff 一次，插件改了时间就发上去。时间每秒都在走，所以这
 | `hp` | float | `Living` | 血量 |
 | `item` | 四/五元组 | `minecraft:item` | 掉落物，复用背包的物品方言 |
 | `name` | string | 任意实体 | 自定义名牌。缺省即"没有名字"，不是"不要改"——快照是整份的 |
+| `scale` | float | 任意实体 | 缩放（默认 1.0）。缺省即 1.0；`entity.state` 里只在变化时出现，且必须 `> 0` |
+| `invisible` | bool | 任意实体 | 隐身。缺省即 `false`——实体在 Nukkit 侧重新显形时，快照里也不会带这一项 |
 | `effects` | 数组 | `Living` | 药水效果，形状与 `player.state.effects` 完全相同（`[id, duration, amplifier, visible, ambient]`） |
 
-箭和 TNT 什么都没有。`name` 和 `effects` 都是可选的：没有就不带这一项，带了就代表 Nukkit
-那边的完整值。`effects` 为空数组表示"这个实体现在没有任何效果"，宿主会据此清掉插件加上的
-那些（这也是药水过期能被看到的方式）。
+箭和 TNT 什么都没有。`name`、`scale`、`invisible` 和 `effects` 都是可选的：没有就不带这一项，
+带了就代表 Nukkit 那边的完整值。`effects` 为空数组表示"这个实体现在没有任何效果"，宿主会据此
+清掉插件加上的那些（这也是药水过期能被看到的方式）；`scale` / `invisible` 同理，缺省即默认值。
+
+`scale` 和 `invisible` 在 PM 侧同样只有 `networkPropertiesDirty`，所以和玩家的那四项是同一条
+通道的两个载体：Nukkit 每 tick 的快照把它们带下来，插件改了再经 `entity.state` 带回去。
 
 **掉落物复用背包的物品方言**：`item` 就是 `player.inventory` 里那个四/五元组
 （扁平命名空间 id、数量、耐久 meta、可选 network NBT），两侧同一个函数翻译。宿主这边把它

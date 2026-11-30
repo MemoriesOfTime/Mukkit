@@ -114,6 +114,9 @@
 | 应用的动作 | PM 侧事件 | 理由 |
 |---|---|---|
 | `setGamemode()` | `PlayerGameModeChangeEvent`（可取消） | 模式真的变了，插件有权否决；被否决时桥报 gap，不回推 |
+| `setAllowFlight()` / `setFlying()` | 不发 | 只改 abilities 字段；PM 的飞行没有事件可发 |
+| `setNameTag()` / `setScoreTag()` / `setScale()` / `setInvisible()` | 不发 | 都只置 `networkPropertiesDirty`；镜像应用不是插件动作，也不该让别的插件看到"有人改名了" |
+| provider 的 `setSpawn()` / `setDifficulty()` | 不发 `SpawnChangeEvent` / `WorldDifficultyChangeEvent` | 应用镜像不是插件动作；写 provider 而不是 `World::setSpawnLocation()` 就是为了不触发 |
 | `getInventory()->setHeldItemIndex()` | 不发 | PM 的 `PlayerItemHeldEvent` 只在 `Player::setHeldItemIndex()` 里发，桥走的是背包原语 |
 | `setHealth(0)` | 不发 | 血量归零在 PM 侧只是一具 0 血尸体，死亡路径没走（见 A 档） |
 | `setXpAndProgressNoEvent()` | 不发 | 刻意：镜像不是"插件发经验"，否则别的插件能取消同步 |

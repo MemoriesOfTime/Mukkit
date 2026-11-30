@@ -251,6 +251,91 @@ $check(
     (string) json_encode($state)
 );
 
+// ---------------------------------------------------------------- flight
+// Two bits, not one: a lobby grants `allowFlight` and lets the client toggle; a minigame sets
+// `flying` itself. If the bridge reported them as a single flag, every lobby would also take
+// off, and every minigame would grant flight to players who should only be standing.
+// Revoke first, so the assertion does not depend on what an earlier creative game mode left in
+// the flag.
+$ops = $command('st-fly allow off');
+$state = $stateOf($ops);
+$check(
+    'revoking flight travels as its own bit',
+    ($state['allowFlight'] ?? null) === false && !array_key_exists('flying', $state),
+    (string) json_encode($state)
+);
+
+$ops = $command('st-fly allow on');
+$state = $stateOf($ops);
+$check(
+    'setAllowFlight() travels as its own bit',
+    ($state['allowFlight'] ?? null) === true && !array_key_exists('flying', $state),
+    (string) json_encode($state)
+);
+$check(
+    'granting flight does not drag position or gamemode along',
+    !array_key_exists('x', $state) && !array_key_exists('gamemode', $state),
+    (string) json_encode($state)
+);
+
+$ops = $command('st-fly flying on');
+$state = $stateOf($ops);
+$check(
+    'setFlying() is reported separately from the permission',
+    ($state['flying'] ?? null) === true && !array_key_exists('allowFlight', $state),
+    (string) json_encode($state)
+);
+
+$idleOps = $profile->tick([]);
+$check(
+    'flight is reported once, not every tick',
+    $stateOf($idleOps) === [],
+    (string) json_encode($stateOf($idleOps))
+);
+
+// ---------------------------------------------------------------- metadata
+// Name tag, score tag, scale and invisibility all have one thing in common: the client draws
+// them, and PocketMine only sets `networkPropertiesDirty` for them. Without the bridge the plugin
+// reads back what it wrote and the client keeps drawing the old name and the old size.
+$ops = $command('st-name Ranked');
+$state = $stateOf($ops);
+$check(
+    'setNameTag() travels on its own',
+    ($state['nameTag'] ?? null) === 'Ranked' && !array_key_exists('x', $state),
+    (string) json_encode($state)
+);
+
+$ops = $command('st-score lvl-7');
+$state = $stateOf($ops);
+$check(
+    'setScoreTag() travels on its own',
+    ($state['scoreTag'] ?? null) === 'lvl-7' && !array_key_exists('nameTag', $state),
+    (string) json_encode($state)
+);
+
+$ops = $command('st-scale 1.75');
+$state = $stateOf($ops);
+$check(
+    'setScale() travels on its own',
+    abs((float) ($state['scale'] ?? 0.0) - 1.75) < 0.0001 && !array_key_exists('nameTag', $state),
+    (string) json_encode($state)
+);
+
+$ops = $command('st-invis on');
+$state = $stateOf($ops);
+$check(
+    'setInvisible() travels on its own',
+    ($state['invisible'] ?? null) === true && !array_key_exists('scale', $state),
+    (string) json_encode($state)
+);
+
+$idleOps = $profile->tick([]);
+$check(
+    'metadata is reported once, not every tick',
+    $stateOf($idleOps) === [],
+    (string) json_encode($stateOf($idleOps))
+);
+
 // ---------------------------------------------------------------- inbound: Nukkit -> PM
 
 $profile->tick([[
@@ -295,6 +380,70 @@ $check(
     'mirrored gamemode is not echoed back to Nukkit',
     $stateOf($afterGamemode) === [],
     (string) json_encode($stateOf($afterGamemode))
+);
+
+$profile->tick([['k' => 'player.state', 'player' => $uuid, 's' => ['allowFlight' => false, 'flying' => false]]]);
+$check(
+    'a flight state pushed by Nukkit is what the plugin reads back',
+    str_contains($report(), 'fly=false allow=false'),
+    $report()
+);
+$afterFlight = $profile->tick([]);
+$check(
+    'mirrored flight is not echoed back to Nukkit',
+    $stateOf($afterFlight) === [],
+    (string) json_encode($stateOf($afterFlight))
+);
+
+// `(bool) "false"` is true in PHP, so a hand-written frame must be refused rather than
+// interpreted - otherwise a typo puts a player in the air.
+$ops = $profile->tick([['k' => 'player.state', 'player' => $uuid, 's' => ['flying' => 'on']]]);
+$check(
+    'a non-boolean flight value is reported, not guessed',
+    str_contains($messages($ops), 'flying/allowFlight must be booleans'),
+    $messages($ops)
+);
+$check(
+    'and it does not change what the plugin sees',
+    str_contains($report(), 'fly=false'),
+    $report()
+);
+
+$profile->tick([[
+    'k' => 'player.state',
+    'player' => $uuid,
+    's' => ['nameTag' => 'Bob', 'scoreTag' => 'coins 42', 'scale' => 0.5, 'invisible' => true],
+]]);
+$check(
+    'metadata pushed by Nukkit is what the plugin reads back',
+    str_contains($report(), 'name="Bob" score="coins 42" scale=0.50 invis=yes'),
+    $report()
+);
+$afterMeta = $profile->tick([]);
+$check(
+    'mirrored metadata is not echoed back to Nukkit',
+    $stateOf($afterMeta) === [],
+    (string) json_encode($stateOf($afterMeta))
+);
+
+// Same rule as flight: a frame that cannot be understood is refused, not clamped. `0` is not a
+// small player, it is a broken frame; upstream would throw on it.
+$ops = $profile->tick([['k' => 'player.state', 'player' => $uuid, 's' => ['scale' => 0]]]);
+$check(
+    'a zero scale is reported, not applied',
+    str_contains($messages($ops), 'must be greater than 0'),
+    $messages($ops)
+);
+$check(
+    'and the player keeps the size it had',
+    str_contains($report(), 'scale=0.50'),
+    $report()
+);
+$ops = $profile->tick([['k' => 'player.state', 'player' => $uuid, 's' => ['nameTag' => 42]]]);
+$check(
+    'a non-string name tag is reported, not stringified',
+    str_contains($messages($ops), 'nameTag must be a string'),
+    $messages($ops)
 );
 
 $profile->tick([['k' => 'player.state', 'player' => $uuid, 's' => ['xpLevel' => 3, 'xpProgress' => 0.25]]]);
