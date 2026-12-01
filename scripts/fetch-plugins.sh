@@ -9,12 +9,26 @@
 # 钉版本而不是"取最新"：服务端是钉住的 PM 5.44.4，插件哪天更新到更高 API 就装不上了。
 #
 # 选这些插件的理由（都是 API 5.x，能落在桥已有的能力面上）：
-#   MultiWorld      世界管理 + 传送 + 命令       → 世界接口、玩家命令
-#   Texter          悬浮文字（实体/名牌）         → 实体镜像
-#   Wilderness      野外保护/命令                → 权限、命令、方块事件
-#   BedcoreProtect  方块日志（libasynql 线程）    → 需要 scripts/fetch-php.sh（真线程）
-#   ChestShop       牌子商店（libasynql 线程）    → 需要 scripts/fetch-php.sh（真线程）
-#   ScoreHud        计分板（18 万下载）           → SetDisplayObjective/SetScore
+#   MultiWorld        世界管理 + 传送 + 命令       → 世界接口、玩家命令
+#   Texter            悬浮文字（实体/名牌）         → 实体镜像
+#   Wilderness        野外保护/命令                → 权限、命令、方块事件
+#   BedcoreProtect    方块日志（libasynql 线程）    → 需要 scripts/fetch-php.sh（真线程）
+#   ChestShop         牌子商店（libasynql 线程）    → 需要 scripts/fetch-php.sh（真线程）
+#   ScoreHud          计分板（18 万下载）           → SetDisplayObjective/SetScore
+#   PlayerVaults      个人仓库（InvMenu 虚拟容器）  → 容器窗口、库存事务
+#   PortableCrafting  便携合成台（InvMenu）        → 容器窗口、库存事务
+#   Trash_Can         垃圾桶（InvMenu）            → 容器窗口、清空背包
+#   KygekRanksUI      段位菜单（纯表单）           → 表单
+#   DeathInventoryLog 死亡掉落记录                 → PlayerDeathEvent、护甲清单
+#   OfflinePlayerTP   离线玩家传送                 → teleport
+#   PerWorldViewDistance 每世界视距                → 视距 API（已知缺口，用来盯住它）
+#
+# 后 7 个是 `scripts/probe-plugins.sh` 逐个隔离起服验过、再用 COMBO 模式验过共存的
+# （见 docs/operations/plugins.md 的实测表）。两个没进来的：
+#   BankGUI          能启，但 libPiggyEconomy 在 onEnable 里就取经济单例，要求 EconomyAPI
+#                    先启用（文件名字母序）；默认清单里会把它排到前面，所以只在
+#                    MUKKIT_PLUGIN_EXTRA 里按需加，并把文件名改成 zBankGUI.phar
+#   XPShop           要求 libPiggyEconomy 认得的 BedrockEconomy 版本，4.x 不认
 #
 # 试过但装不上的（记在 docs/operations/plugins.md，别重复踩）：
 #   ShortSneak 1.1.1    plugin.yml 里 mcpe-protocol 只有 594，服务端协议是 2225 → 拒绝
@@ -38,6 +52,13 @@ PLUGINS=(
     "matcracker/BedcoreProtect/1.2.4"
     "Muqsit/ChestShop/5.3.9"
     "Ifera/ScoreHud/8.0.0"
+    "Muqsit/PlayerVaults/3.5.3"
+    "Muqsit/PortableCrafting/0.1.4"
+    "Muqsit/PerWorldViewDistance/0.0.3"
+    "Muqsit/DeathInventoryLog/1.0.3"
+    "Muqsit/OfflinePlayerTP/0.0.2"
+    "thebigcrafter/Trash_Can/2.0.0"
+    "thebigcrafter/KygekRanksUI/2.2.0"
 )
 
 mkdir -p "$DEST"

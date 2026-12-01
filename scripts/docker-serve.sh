@@ -29,15 +29,15 @@ cd "$ROOT"
 PORT="${PORT:-19132}"
 PLUGINS="${PLUGINS:-real}"
 case "$PLUGINS" in
-    real|probe) ;;
+    real|probe|extra) ;;
     *)
-        printf 'PLUGINS 只能是 real / probe（当前：%s）。要同时装真实插件和探针，在宿主机跑 serve.sh。\n' "$PLUGINS" >&2
+        printf 'PLUGINS 只能是 real / probe / extra（当前：%s）。要同时装真实插件和探针，在宿主机跑 serve.sh。\n' "$PLUGINS" >&2
         exit 2
         ;;
 esac
-if [ "$PLUGINS" = "real" ]; then
+if [ "$PLUGINS" = "real" ] || [ "$PLUGINS" = "extra" ]; then
     NAME="${NAME:-mukkit-real}"
-    DATA="${MUKKIT_SERVER_DIR:-$ROOT/run/docker-real}"
+    DATA="${MUKKIT_SERVER_DIR:-$ROOT/run/docker-$PLUGINS}"
     IMAGE="${SERVER_IMAGE:-mukkit-server}"
     SERVER_PLATFORM=linux/amd64
 else
@@ -59,7 +59,7 @@ if [ "${MUKKIT_NO_BUILD:-0}" = "1" ]; then
         printf '镜像 %s 不存在，去掉 MUKKIT_NO_BUILD=1 先构建一次\n' "$IMAGE" >&2
         exit 1
     fi
-elif [ "$PLUGINS" = "real" ]; then
+elif [ "$PLUGINS" != "probe" ]; then
     printf '== 构建镜像 %s（%s）\n' "$IMAGE" "$SERVER_PLATFORM"
     build_server_image() {
         docker build --platform "$SERVER_PLATFORM" \
@@ -118,6 +118,22 @@ run_args=(-dit --rm --name "$NAME")
 [ -n "$SERVER_PLATFORM" ] && run_args+=(--platform "$SERVER_PLATFORM")
 env_args=(-e MUKKIT_SERVER_DIR="$DATA_IN_CONTAINER" -e MUKKIT_PLUGINS="$PLUGINS")
 [ "$PLUGINS" = "real" ] && env_args+=(-e MUKKIT_BUNDLED_PHP=1)
+
+# 追加插件：宿主机路径要换算成容器里的 /work/...，否则容器里根本看不到那些文件。
+if [ -n "${MUKKIT_PLUGIN_EXTRA:-}" ]; then
+    extra_in_container=""
+    old_ifs="$IFS"; IFS=','
+    for src in $MUKKIT_PLUGIN_EXTRA; do
+        case "$src" in
+            "$WORKSPACE_ROOT"/*) ;;
+            *) printf 'MUKKIT_PLUGIN_EXTRA 里的路径必须在 %s 之下：%s\n' "$WORKSPACE_ROOT" "$src" >&2; exit 2 ;;
+        esac
+        converted="/work/${src#"$WORKSPACE_ROOT"/}"
+        extra_in_container="${extra_in_container:+$extra_in_container,}$converted"
+    done
+    IFS="$old_ifs"
+    env_args+=(-e MUKKIT_PLUGIN_EXTRA="$extra_in_container")
+fi
 # The probe server is driven by scripts/smoke-client.sh, which sends commands over RCON
 # (the chat field needs a real IME, so it cannot be scripted). Keep RCON on loopback only;
 # the real-plugin server does not publish it.
@@ -131,7 +147,7 @@ if ! docker run "${run_args[@]}" \
     "${env_args[@]}" \
     -p "$PORT":19132/udp \
     -p "$PORT":19132/tcp \
-    "${rcon_args[@]}" \
+    ${rcon_args[@]+"${rcon_args[@]}"} \
     "$IMAGE" \
     bash scripts/serve.sh --no-build; then
     printf '\n启动失败。若提示端口被占用，换一个：PORT=19133 bash scripts/docker-serve.sh\n' >&2

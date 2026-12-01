@@ -58,9 +58,9 @@ fi
 
 PLUGINS="${MUKKIT_PLUGINS:-all}"
 case "$PLUGINS" in
-    all|real|probe) ;;
+    all|real|probe|extra) ;;
     *)
-        printf 'MUKKIT_PLUGINS 只能是 all / real / probe（当前：%s）\n' "$PLUGINS" >&2
+        printf 'MUKKIT_PLUGINS 只能是 all / real / probe / extra（当前：%s）\n' "$PLUGINS" >&2
         exit 2
         ;;
 esac
@@ -93,7 +93,9 @@ cp "$JAR" "$DATA/plugins/"
 
 # 真实插件清单（Poggit 归档，版本钉死在 scripts/fetch-plugins.sh）。EconomyAPI 走源码构建，
 # 不在这份清单里。Docker 真机环境默认只装这一组，探针一个都不装。
-REAL_PLUGINS=(EconomyAPI MultiWorld Texter Wilderness BedcoreProtect ChestShop ScoreHud)
+REAL_PLUGINS=(EconomyAPI MultiWorld Texter Wilderness BedcoreProtect ChestShop ScoreHud
+    PlayerVaults PortableCrafting PerWorldViewDistance DeathInventoryLog OfflinePlayerTP
+    Trash_Can KygekRanksUI)
 PROBE_PLUGINS=(MukkitStateProbe MukkitFormProbe MukkitInventoryProbe MukkitEntityProbe
     MukkitBlockProbe MukkitDropProbe MukkitEventProbe MukkitWorldProbe MukkitPacketProbe
     MukkitContainerProbe MukkitTileProbe)
@@ -167,10 +169,37 @@ else
     if [ "$PLUGINS" = "probe" ]; then
         remove_real_plugins
     fi
+    if [ "$PLUGINS" = "extra" ]; then
+        # extra = 经济插件 + 追加清单，一个默认插件都不装：试新插件时变量要少，
+        # 否则出问题时分不清是"新插件不行"还是"它跟某个老插件打架"。
+        remove_real_plugins
+    fi
 fi
 
-# 探针按需现打：源码比 phar 新就重打，省得手改忘了重建。real 模式不碰探针。
-if [ "$PLUGINS" != "real" ]; then
+# 追加插件：MUKKIT_PLUGIN_EXTRA=/abs/a.phar,/abs/b.phar
+#
+# 为什么需要这个口子：fetch-plugins.sh 的清单是"验收过、进默认测试服"的集合，而
+# 新插件要先在真服上跑一轮才知道该不该进去。没有这个变量，每试一个插件都得手工
+# 往数据目录里拷，然后被下一次 remove_real_plugins 清掉。
+# 文件名保持原样 —— 加载顺序是插件之间的真实约束（BankGUI 必须在 EconomyAPI 之后），
+# 改名字会把这条约束藏起来。
+install_extra_plugins() {
+    local src
+    [ -n "${MUKKIT_PLUGIN_EXTRA:-}" ] || return 0
+    local IFS=','
+    for src in $MUKKIT_PLUGIN_EXTRA; do
+        if [ -s "$src" ]; then
+            cp -f "$src" "$DATA/plugins/$(basename "$src")"
+            echo "== extra plugin: $(basename "$src")"
+        else
+            printf 'WARN  追加插件不存在：%s\n' "$src" >&2
+        fi
+    done
+}
+install_extra_plugins
+
+# 探针按需现打：源码比 phar 新就重打，省得手改忘了重建。real / extra 模式不碰探针。
+if [ "$PLUGINS" != "real" ] && [ "$PLUGINS" != "extra" ]; then
     for pair in \
         pm-state-probe:MukkitStateProbe \
         pm-form-probe:MukkitFormProbe \
