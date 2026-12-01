@@ -94,7 +94,7 @@ E1/E2 的价值在"拒绝之后客户端回得去"——服务端状态对、客
 
 | # | 做什么 | 期望 | 失败时先看 |
 |---|---|---|---|
-| C1 | `/ct-open` | 弹出 27 格箱子，0 号钻石 ×5、1 号苹果 ×3；关闭后重开还在 | 日志 `window 2 (nukkit ...) opened`、`window.open` op |
+| C1 | `/ct-open` | 弹出 27 格箱子，0 号钻石 ×5、1 号苹果 ×3；关闭后重开还在 | 日志 `window 2 (nukkit ...) opened`、`window.open` op；**没弹出来**时先确认只发了一份打开包（`run-containers.sh` 的字节码判据）、再看 `was not opened` 那几行（未 spawn / `InventoryOpenEvent` 被取消） |
 | C2 | 把钻石拖到自己背包 | 箱子 0 号空、背包多出钻石；`ct-report` 里箱子只剩苹果 | `inventory.transaction`、`event.result`、`window.slot` |
 | C3 | `/ct-cancel on`，再把苹果拖走 | 苹果回到箱子（客户端回弹），`ct-report` 仍有两样 | `capabilities`、`ct-event ... cancelled` |
 | C4 | `/ct-close` | 箱子界面关闭，没有残留窗口 | `window.close` op |

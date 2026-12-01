@@ -54,4 +54,18 @@ if ! java -cp "$CP" cn.mukkit.nukkit.ContainerInventoryCheck; then
     exit 1
 fi
 
+printf '\n== 打开与关闭各只有一份包 ==\n'
+# `BridgedWindowInventory` 曾经调用 `super.onOpen()` / `super.onClose()`，而
+# `ContainerInventory` 的这两个实现自己就会发 `ContainerOpenPacket` / `ContainerClosePacket`。
+# 于是同一个窗口 id 收到两个打开包：客户端认第一个、丢掉第二个，桥这边日志写着 opened，
+# 屏幕上什么都没有。这条用字节码结构钉住，不靠人记。
+dupes="$(javap -p -c -classpath mukkit-nukkit/build/classes/java/main \
+    cn.mukkit.nukkit.BridgedWindowInventory 2>/dev/null \
+    | grep -cE 'ContainerInventory\.(onOpen|onClose):')"
+if [ "$dupes" != "0" ]; then
+    printf 'FAIL  子类既自己发包、又调了父类的发包实现（%s 处）\n' "$dupes" >&2
+    exit 1
+fi
+printf 'ok    父类的发包实现没有被调用\n'
+
 printf '\ncontainers PASS\n'

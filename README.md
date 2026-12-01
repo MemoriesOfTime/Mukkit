@@ -59,10 +59,10 @@ on a real client.
 | Entities | ✅ partial | Types present in PM5 become real entities with position, health, name tag, scale, invisibility and effects; types missing from PM5 are rejected with `entity.unsupported` |
 | Particles | ✅ verified in-bridge | `World::addParticle()` (world-wide *and* explicit recipients), `SpawnParticleEffectPacket`; particle ids are remapped per recipient protocol; on-device pending |
 | Sounds | ✅ verified in-bridge | `World::addSound()` for every PM5 sound class: level-event sounds travel by protocol id, named sounds by name; on-device pending |
-| Containers / block entities | ✅ verified in-bridge | Windows, transactions, `getTile()` for chests/signs/furnaces; on-device pending |
+| Containers / block entities | ✅ verified in-bridge | Windows, transactions, `getTile()` for chests/signs/furnaces; the open packet is sent once and carries the NetEase `isIgnoreBlock` flag; on-device retest pending |
 | Commands / permissions / kick | ✅ verified in-bridge | Player commands go into PM's `CommandMap`, OP and `default: op` cross the bridge, `kick()` really disconnects |
-| Real plugins | ✅ loadable | The Docker real-plugin suite loads 7 Poggit plugins; 2 of them need a PHP build with threads |
-| On-device (L4) | 🟡 8/12 | NetEase dev client; failures cluster around virtual container windows and cases not yet run |
+| Real plugins | ✅ loadable | The Docker real-plugin suite loads 14 Poggit plugins (and 10 more coexisted in the probe run); 2 need a PHP build with threads |
+| On-device (L4) | 🟡 8/12 | NetEase dev client; the virtual container window's double open packet was fixed in-bridge and awaits a retest; the rest are cases not yet run |
 | Long run / backpressure | ⬜ untested | 2 hours / 20 players / world tour; state self-healing after host restart |
 
 **Boundaries**: no weather (PM5 has no API); no entity inventory/equipment or AI; no per-player spawn

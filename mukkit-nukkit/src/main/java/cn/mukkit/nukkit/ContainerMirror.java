@@ -112,6 +112,15 @@ final class ContainerMirror {
         if (player == null || !validWindow(windowId)) {
             return;
         }
+        if (!player.spawned) {
+            // `addWindow()` will not send an open packet before the player has spawned, and the
+            // client has nowhere to draw one either. This must be said out loud: a window the host
+            // believes it opened, that the client never sees, is indistinguishable from a broken
+            // bridge unless the log names the reason.
+            report("window " + windowId + " for " + player.getName()
+                    + " was not opened: the player has not spawned yet");
+            return;
+        }
 
         // A PM plugin opening a second window means the first one is gone; InventoryManager sends
         // a close, but an adapter that starts after that frame must still not stack windows.
@@ -139,7 +148,7 @@ final class ContainerMirror {
         if (real != null) {
             int registered = player.addWindow(real);
             if (registered < 0) {
-                report("window " + windowId + " refused: Nukkit already has a window open");
+                reportRefused(player, windowId);
                 return;
             }
             owned.put(windowId, new Window(real, false));
@@ -161,7 +170,7 @@ final class ContainerMirror {
         );
         int registered = player.addWindow(inventory);
         if (registered < 0) {
-            report("window " + windowId + " refused: Nukkit already has a window open");
+            reportRefused(player, windowId);
             return;
         }
         owned.put(windowId, new Window(inventory, true));
@@ -425,5 +434,16 @@ final class ContainerMirror {
         if (reported.add(message)) {
             System.out.println("[mukkit] window: " + message + " (further occurrences suppressed)");
         }
+    }
+
+    /**
+     * {@code addWindow()} returns -1 and unregisters the inventory in exactly one case once the
+     * player has spawned: {@code InventoryOpenEvent} was cancelled by another Nukkit plugin. The
+     * unsent window is not a bridge failure, and reporting it as "a window is already open"
+     * pointed at the wrong layer, so the reason is named instead.
+     */
+    private void reportRefused(Player player, int windowId) {
+        report("window " + windowId + " was not opened for " + player.getName()
+                + ": a Nukkit plugin cancelled InventoryOpenEvent");
     }
 }

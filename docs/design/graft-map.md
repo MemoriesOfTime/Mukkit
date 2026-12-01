@@ -32,7 +32,7 @@
 | 表单 | `Player::sendForm()` / `Player::onFormSubmit()` | `ModalFormRequestPacket` 出去，`ModalFormResponsePacket` 被拦下来变成 `form.response` 入站项（id 由桥发，见 `docs/design/protocol.md`） |
 | 玩家状态读写 | `Player::teleport()` / `setHealth()` / `setGamemode()` / `setAllowFlight()` / `setFlying()` / `setNameTag()` / `setScoreTag()` / `setScale()` / `setInvisible()` / `getXpManager()` / `getHungerManager()` / `getEffects()` / `getInventory()->getHeldItemIndex()` | `player.state` op，双向、按字段 last-writer-wins（10 Hz 轮询；效果持续时间按整秒比较；手持槽只是索引，不进背包 op；飞行是 `allowFlight` + `flying` 两个位，落点是 `AdventureSettings`；元数据四项落 `setDataProperty` / 数据标志） |
 | 玩家背包 | `PlayerInventory` / `ArmorInventory` / `PlayerOffHandInventory` | `player.inventory` op，双向；槽位 0–40，扁平命名空间 id + 数量 + 耐久 meta + NBT 字节 |
-| 容器窗口 | `setCurrentWindow()` + `InventoryManager` 的 `ContainerOpen` / `InventoryContent` / `InventorySlot` | `window.open` / `window.content` / `window.slot` / `window.close` / `window.data`；客户端事务以 `inventory.transaction` 回到 PM |
+| 容器窗口 | `setCurrentWindow()` + `InventoryManager` 的 `ContainerOpen` / `InventoryContent` / `InventorySlot` | `window.open` / `window.content` / `window.slot` / `window.close` / `window.data`；客户端事务以 `inventory.transaction` 回到 PM。适配器只发**一份** `ContainerOpenPacket`（父类的实现也会发，调它等于发两份），虚拟窗口带网易的 `isIgnoreBlock` |
 | 方块实体 | `BlockEntityChest` / `BlockEntitySign` / `BlockEntityFurnace` 等 | `chunk.tiles` + `tile` 帧，双向；`getTile()` 返回真 PM Tile，插件写回真实方块实体；开在真实方块实体上的窗口直接绑定它的库存 |
 | 世界读取 | `World::getBlock()` | 命中本地镜像，不跨进程（随玩家移动补发/撤销区块） |
 | 世界枚举 | `WorldManager::getWorlds()` / `getWorldByName()` / `getDefaultWorld()` | 注册进 manager 但不 tick；默认世界来自 `welcome.defaultWorld` |

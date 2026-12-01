@@ -22,6 +22,13 @@ import java.util.HashMap;
  * <p>{@link #onOpen} sends the window with PocketMine's own network type and anchor, not the
  * type of the Java inventory object: the client draws a furnace because PM said furnace, even
  * though the Java side only cares about slot count.</p>
+ *
+ * <p><b>One open packet, not two.</b> {@link ContainerInventory#onOpen} already sends a
+ * {@code ContainerOpenPacket} and a content packet, using the Java inventory type's network id.
+ * Calling it and then sending our own used to put two open packets for the same window id on the
+ * wire; a Bedrock client accepts the first and discards the second, so a bridged window opened on
+ * the server and never appeared on the client. The superclass call is therefore skipped and only
+ * its viewer bookkeeping is repeated here.</p>
  */
 final class BridgedWindowInventory extends ContainerInventory {
 
@@ -73,31 +80,63 @@ final class BridgedWindowInventory extends ContainerInventory {
 
     @Override
     public void onOpen(Player who) {
-        super.onOpen(who);
-        ContainerOpenPacket packet = new ContainerOpenPacket();
-        // Nukkit's window id, not PocketMine's: the two id spaces are separate, and reusing
-        // PM's id could overwrite a window a Nukkit plugin already registered.
-        packet.windowId = who.getWindowId(this);
-        packet.type = networkType;
-        packet.x = x;
-        packet.y = y;
-        packet.z = z;
-        packet.entityId = entityId;
-        who.dataPacket(packet);
+        // Not `super.onOpen(who)`: see the class comment. `BaseInventory.onOpen()` would also add
+        // the viewer; that part is the only thing needed here, and no vibration is emitted
+        // because a bridged window has no source block to vibrate from.
+        getViewers().add(who);
+        int id = who.getWindowId(this);
+        if (id < 0) {
+            // Removed between `addWindow()` and here; sending a packet with id -1 would close
+            // whatever window the client has instead of opening this one.
+            return;
+        }
+        who.dataPacket(openPacket(id, networkType, x, y, z, entityId));
         sendContents(who);
     }
 
     @Override
     public void onClose(Player who) {
+        // Again not `super.onClose(who)`: it sends ContainerClosePacket, and this method sends
+        // one too. The `closingWindowId` dance is upstream's, kept because it decides whether
+        // the client considers the close its own action (no echo) or the server's.
+        int id = who.getWindowId(this);
+        if (id >= 0 && who.getClosingWindowId() != Integer.MAX_VALUE) {
+            who.dataPacket(closePacket(id, networkType, who.getClosingWindowId() != id));
+        }
+        getViewers().remove(who);
+    }
+
+    /**
+     * The open packet for a bridged window.
+     *
+     * <p>{@code isIgnoreBlock} is the NetEase-only extension added in 1.21.124. Without it the
+     * client validates that the anchor block really is the container it is told to draw; a
+     * bridged window's anchor is whatever position the plugin named (often air), so the window
+     * is refused and nothing appears. Every window that reaches this class is virtual - a real
+     * block entity takes the binding path in {@link ContainerMirror} - so the flag is always on.
+     * Non-NetEase clients do not encode the field at all.</p>
+     */
+    static ContainerOpenPacket openPacket(int windowId, int networkType, int x, int y, int z, long entityId) {
+        ContainerOpenPacket packet = new ContainerOpenPacket();
+        packet.windowId = windowId;
+        packet.type = networkType;
+        packet.x = x;
+        packet.y = y;
+        packet.z = z;
+        packet.entityId = entityId;
+        packet.isIgnoreBlock = true;
+        return packet;
+    }
+
+    static ContainerClosePacket closePacket(int windowId, int networkType, boolean serverInitiated) {
         ContainerClosePacket packet = new ContainerClosePacket();
-        packet.windowId = who.getWindowId(this);
-        packet.wasServerInitiated = true;
+        packet.windowId = windowId;
+        packet.wasServerInitiated = serverInitiated;
         try {
             packet.type = ContainerType.from(networkType);
         } catch (RuntimeException e) {
             packet.type = ContainerType.CONTAINER;
         }
-        who.dataPacket(packet);
-        super.onClose(who);
+        return packet;
     }
 }

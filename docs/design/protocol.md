@@ -653,6 +653,30 @@ PocketMine 插件用一个 `BlockInventory`（最常见的是 `ChestInventory`�
 - `window.slot` 是单个槽的变化，物品方言与 `player.inventory` 完全一致（四元组 + 可选 NBT）。
 - `window.data` 把熔炉/酿造台的原始进度值原样带过去；宿主编不出语义名，也不假装有。
 
+**适配器那一侧：一个窗口只发一份打开包。** 这条值得单独写，因为它错过一次。
+`BridgedWindowInventory` 以前先调 `super.onOpen()` —— 而 `ContainerInventory.onOpen()` 自己就会发
+`ContainerOpenPacket` 和内容包 —— 然后自己再发一份。同一个窗口 id 的两个打开包，客户端认第一个、
+丢掉第二个：服务端日志写着 `window 2 (nukkit 5) opened`，屏幕上什么都没有。现在父类那一条只借
+观众登记，包由子类发一次。`scripts/run-containers.sh` 用字节码结构钉住它（子类里不得出现对
+`ContainerInventory.onOpen/onClose` 的调用），因为这种错在桥内判据里看不出来。
+
+**网易客户端要 `isIgnoreBlock`。** Nukkit 的 `ContainerOpenPacket` 在 1.21.124+ 的网易客户端上
+多一个布尔：为假时客户端会检查锚点方块真的是它要画的容器，不是就拒绝打开。桥接窗口的锚点几乎
+总是空气（插件的语义是"在这儿开个箱子"，脚下那块地并不需要是箱子），所以这一位必须是真。非网易
+客户端的 `encode()` 根本不写这个字段，设了也没有副作用。
+
+**窗口 id 有两套。** `window` 是 PocketMine 的（1–99，`ContainerIds`）；Nukkit 给
+`BridgedWindowInventory` 分配一个可能不同的 id（`Player::addWindow()` 的返回值）。发出去的包用
+后者，`ContainerMirror` 按前者记账。日志写成 `window 2 (nukkit 5)` 就是为了把这两套对上。
+
+**关闭包的方向要保留。** 玩家自己按 Esc 关窗口时，Nukkit 把 `closingWindowId` 设成那个 id，
+适配器据此把 `wasServerInitiated` 置假 —— 否则客户端会把"我自己关的"当成服务端动作再执行一遍，
+窗口闪一下又回来。
+
+**玩家还没 spawn 时不打开发包**：`addWindow()` 在 `spawned` 之前不会送打开包，客户端也没有地方
+画。适配器直接报一行 `was not opened: the player has not spawned yet` 而不是假装打开过。正常
+`PlayerJoinEvent` 触发时 `spawned` 已经是真，所以只有登录流程里硬开窗口的插件会撞到。
+
 **客户端移动物品**走既有的可取消事件通道，wire 名是 `inventory.transaction`：
 
 ```json

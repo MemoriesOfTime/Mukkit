@@ -216,6 +216,18 @@ final class NukkitGateway implements Gateway, Listener {
     private long disconnects;
 
     /**
+     * Ops that threw while being applied, and the kinds already reported.
+     *
+     * <p>One op must not take the tick with it. A {@code window.open} runs inside Nukkit's own
+     * {@code InventoryOpenEvent}, where another plugin can throw just as easily as it can cancel;
+     * the exception would escape {@code TickDriver.step()} and the remaining ops of that tick -
+     * including the host's log lines - would never be applied. The failure is counted and named
+     * once per kind so it is visible rather than silent.</p>
+     */
+    private long failedOps;
+    private final Set<String> reportedOpFailures = new HashSet<>();
+
+    /**
      * Players this bridge closed because the host asked it to.
      *
      * <p>{@code Player.close()} fires {@code PlayerQuitEvent} synchronously, so the marker has to
@@ -1192,25 +1204,36 @@ final class NukkitGateway implements Gateway, Listener {
     public void applyOp(Map<String, Object> op) {
         String kind = String.valueOf(op.get("o"));
         opKinds.merge(kind, 1, Integer::sum);
-        switch (kind) {
-            case "log" -> printPluginLog(op);
-            case "packet" -> applyPacket(op);
-            case "block" -> applyBlocks(op);
-            case "tile" -> tiles.apply(op);
-            case "player.state" -> playerState.apply(op);
-            case "player.inventory" -> inventory.apply(op);
-            case "window.open" -> containers.open(op);
-            case "window.content" -> containers.content(op);
-            case "window.slot" -> containers.slot(op);
-            case "window.close" -> containers.close(op);
-            case "window.data" -> containers.data(op);
-            case "world.state" -> worldState.apply(op);
-            case "entity.state" -> entities.apply(op);
-            case "event.result" -> resolveEvent(op);
-            case "capabilities" -> applyCapabilities(op);
-            default -> {
-                unknownOps++;
-                System.out.println("[mukkit] skipped unknown op '" + kind + "' (protocol is newer than this bridge)");
+        try {
+            switch (kind) {
+                case "log" -> printPluginLog(op);
+                case "packet" -> applyPacket(op);
+                case "block" -> applyBlocks(op);
+                case "tile" -> tiles.apply(op);
+                case "player.state" -> playerState.apply(op);
+                case "player.inventory" -> inventory.apply(op);
+                case "window.open" -> containers.open(op);
+                case "window.content" -> containers.content(op);
+                case "window.slot" -> containers.slot(op);
+                case "window.close" -> containers.close(op);
+                case "window.data" -> containers.data(op);
+                case "world.state" -> worldState.apply(op);
+                case "entity.state" -> entities.apply(op);
+                case "event.result" -> resolveEvent(op);
+                case "capabilities" -> applyCapabilities(op);
+                default -> {
+                    unknownOps++;
+                    System.out.println("[mukkit] skipped unknown op '" + kind + "' (protocol is newer than this bridge)");
+                }
+            }
+        } catch (RuntimeException e) {
+            // See the field comment: a Nukkit plugin's InventoryOpenEvent handler can throw, and
+            // that must not stop the ops queued behind it in the same tick.
+            failedOps++;
+            if (reportedOpFailures.add(kind)) {
+                System.out.println("[mukkit] op '" + kind + "' failed and was dropped: "
+                        + e.getClass().getSimpleName() + ": " + e.getMessage()
+                        + " (further occurrences counted only)");
             }
         }
     }
@@ -1438,6 +1461,9 @@ final class NukkitGateway implements Gateway, Listener {
         }
         if (unknownOps > 0) {
             out.append("unknown ops      ").append(unknownOps).append('\n');
+        }
+        if (failedOps > 0) {
+            out.append("failed ops       ").append(failedOps).append('\n');
         }
         for (String sample : samples) {
             out.append("  sample: ").append(sample).append('\n');

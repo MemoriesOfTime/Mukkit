@@ -44,13 +44,20 @@
 
 | 项 | 状态 |
 |---|---|
-| 虚拟 `ChestInventory` 窗口宿主侧开了，网易客户端不显示 | 未修 |
+| 虚拟 `ChestInventory` 窗口宿主侧开了，网易客户端不显示 | 桥内已修（见下），**待真机复测 C1** |
 | 真实方块箱子 `tl-open` 报 `not a container` | 未修，先修 Nukkit 侧方块实体创建路径 |
 | 首次 join 的 5×5 区块 + 建 PM Player 超出默认 500ms 硬超时 | 探针服临时调 5000；正式修法见"硬化" |
 | 第 8/9/11/12 条（保护区挖掘、实体、换客户端版本、10 分钟跑图） | 未跑 |
 | 容器 C1–C5、方块实体 T1–T5 | 未过 |
 
 下一步不是扩面：先修虚拟容器窗口，再补剩余条目和 C/T 追加项。
+
+2026-12-01（晚）虚拟窗口的修法：`BridgedWindowInventory.onOpen()` 以前先调 `super.onOpen()`，
+而 `ContainerInventory` 的实现自己就会发一个 `ContainerOpenPacket` —— 同一个窗口 id 两个打开包，
+客户端认第一个、丢掉第二个，于是"服务端开了、屏幕没有"。现在父类只借观众登记，包发一次；
+虚拟窗口同时打开网易的 `isIgnoreBlock`（为假时 1.21.124+ 的网易客户端会核对锚点方块，空气
+就拒绝打开）。这两条都不是协议字段的问题，JVM 侧判据加在 `run-containers.sh` 里（含一条
+字节码结构断言，防止有人把 `super.onOpen()` 加回来）。真机复测仍是 C1–C5 的入口。
 
 2026-12-01 的真插件普查给这条判断补了数据（`docs/operations/plugins.md`）：11 个 Poggit 经典
 插件里 9 个能启、能共存，但其中 4 个（PlayerVaults / PortableCrafting / Trash_Can / BankGUI）
